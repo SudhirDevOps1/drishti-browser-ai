@@ -4,7 +4,7 @@ import type { BridgeServer } from './bridge-server.js';
 /**
  * The set of real MCP bridge action names that the Chrome Extension handles.
  */
-const ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
+export const ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
   'BROWSER_STATUS',
   'BROWSER_BRIDGE_HEALTH',
   'BRIDGE_HEALTH',
@@ -45,6 +45,12 @@ const ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
   'DRAG',
   'WAIT',
   'WAIT_FOR',
+  'WAIT_IDLE',
+  'AXTREE',
+  'WEBMCP_DISCOVER',
+  'WEBMCP_CALL',
+  'EXTRACT_STRUCTURED',
+  'CAPTURE_API',
   'DOWNLOAD_MEDIA',
   'DOWNLOAD_STATUS',
   'WAIT_DOWNLOAD',
@@ -58,6 +64,10 @@ const ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
   'TASK_STATUS',
   'STOP_TASK',
   'REQUEST_HUMAN_HELP',
+  'GET_MISSIONS',
+  'UPDATE_MISSION',
+  'OS_SAVE_DIALOG',
+  'EXECUTE_NATURAL_TASK',
 ]);
 
 export interface CommandResult {

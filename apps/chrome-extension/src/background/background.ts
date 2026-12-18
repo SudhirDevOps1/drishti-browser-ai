@@ -19,6 +19,81 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let authToken = '';
 const pendingBridgeDispatches = new Map<string, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+const activeBlobNonces = new Map<number, { nonce: string; expiresAt: number }>();
+
+function createBlobNonce(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+  }
+}
+
+// Arms a short-lived MAIN-world blob download interceptor. The nonce lives inside
+// the injected closure and is validated again in the background before any download.
+async function armBlobInterceptor(targetTabId: number): Promise<void> {
+  const now = Date.now();
+  for (const [tabId, entry] of activeBlobNonces) {
+    if (entry.expiresAt <= now) activeBlobNonces.delete(tabId);
+  }
+  const nonce = createBlobNonce();
+  const expiresAt = now + 10_000;
+  activeBlobNonces.set(targetTabId, { nonce, expiresAt });
+  await chrome.scripting
+    .executeScript({
+      target: { tabId: targetTabId },
+      world: 'MAIN',
+      func: (token: string) => {
+        const w = window as unknown as {
+          __drishtiBlobOrigClick?: typeof HTMLAnchorElement.prototype.click;
+          __drishtiBlobInterceptUntil?: number;
+        };
+        w.__drishtiBlobInterceptUntil = Date.now() + 10_000;
+        const origClick = w.__drishtiBlobOrigClick || HTMLAnchorElement.prototype.click;
+        w.__drishtiBlobOrigClick = origClick;
+        HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement, ...args: unknown[]) {
+          if (
+            (w.__drishtiBlobInterceptUntil || 0) > Date.now() &&
+            this.hasAttribute('download') &&
+            typeof this.href === 'string' &&
+            this.href.startsWith('blob:')
+          ) {
+            const blobUrl = this.href;
+            const filename = this.getAttribute('download') || 'download.bin';
+            fetch(blobUrl)
+              .then((r) => r.blob())
+              .then((blob) => {
+                if (blob.size > 45 * 1024 * 1024) {
+                  // Too large for data: URL IPC; fall back to native click
+                  origClick.apply(this, args as []);
+                  return;
+                }
+                const reader = new FileReader();
+                reader.onloadend = () => {
+                  if (typeof reader.result === 'string') {
+                    window.postMessage(
+                      { source: 'DRISHTI_BLOB_DOWNLOAD', nonce: token, payload: { dataUrl: reader.result, filename } },
+                      '*'
+                    );
+                  }
+                };
+                reader.readAsDataURL(blob);
+              })
+              .catch(() => {
+                origClick.apply(this, args as []);
+              });
+            return;
+          }
+          return origClick.apply(this, args as []);
+        };
+      },
+      args: [nonce],
+    })
+    .catch(() => {
+      const current = activeBlobNonces.get(targetTabId);
+      if (current?.nonce === nonce) activeBlobNonces.delete(targetTabId);
+    });
+}
 
 // --- Connection Management ---
 async function getAuthToken(): Promise<string> {
@@ -483,7 +558,14 @@ try {
   // Preload content.js when HTTP(S) tabs finish loading so click/type never pay cold-inject latency
   chrome.tabs.onUpdated?.addListener((tabId, info, tab) => {
     if (info.status === 'complete' && tab?.url && /^https?:/i.test(tab.url)) {
-      chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }).catch(() => {});
+      chrome.storage.local
+        .get('automationEnabled')
+        .then(({ automationEnabled }) => {
+          if (automationEnabled === false) return;
+          if (!bridgeEnabled) return;
+          return chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }).catch(() => {});
+        })
+        .catch(() => {});
     }
   });
 } catch {}
@@ -543,9 +625,12 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
   if (!payload.tabId && [
     'NAVIGATE', 'RELOAD', 'GO_BACK', 'GO_FORWARD', 'EXECUTE_SCRIPT',
     'GET_DOM_SNAPSHOT', 'OBSERVE', 'browser_observe', 'GET_TEXT', 'GET_LINKS',
-    'FIND_ELEMENT', 'GET_TABLES', 'GET_FORMS', 'INSPECT', 'CLICK', 'HOVER',
+    'FIND_ELEMENT', 'GET_TABLES', 'GET_FORMS', 'INSPECT', 'CLICK', 'DOUBLE_CLICK', 'HOVER',
     'TYPE', 'SCROLL', 'SCROLL_INTO_VIEW', 'PRESS_KEY', 'SELECT_OPTION',
-    'WAIT', 'WAIT_FOR', 'DRAG', 'GET_PAGE_INFO', 'GET_CONSOLE_LOGS', 'SCREENSHOT'
+    'WAIT', 'WAIT_FOR', 'WAIT_IDLE', 'DRAG', 'GET_PAGE_INFO', 'GET_CONSOLE_LOGS', 'GET_NETWORK_LOGS',
+    'SCREENSHOT', 'PRINT_PDF', 'EVALUATE', 'READ_PAGE', 'GREP_PAGE', 'AXTREE',
+    'WEBMCP_DISCOVER', 'WEBMCP_CALL', 'EXTRACT_STRUCTURED', 'CAPTURE_API', 'VERIFY_ACTION',
+    'REQUEST_HUMAN_HELP'
   ].includes(action)) {
     payload.tabId = await resolveDefaultTabId();
   }
@@ -560,10 +645,13 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
       });
     }
   } else if ([
-    'NAVIGATE', 'NEW_TAB', 'CLICK', 'HOVER', 'TYPE', 'DRAG', 'SELECT_OPTION',
-    'EXECUTE_SCRIPT', 'GET_DOM_SNAPSHOT', 'OBSERVE', 'browser_observe',
+    'NAVIGATE', 'NEW_TAB', 'RELOAD', 'GO_BACK', 'GO_FORWARD',
+    'CLICK', 'DOUBLE_CLICK', 'HOVER', 'TYPE', 'DRAG', 'SELECT_OPTION', 'SCROLL', 'SCROLL_INTO_VIEW', 'PRESS_KEY',
+    'WAIT', 'WAIT_FOR', 'WAIT_IDLE', 'EXECUTE_SCRIPT', 'EVALUATE', 'READ_PAGE', 'GREP_PAGE',
+    'GET_DOM_SNAPSHOT', 'OBSERVE', 'browser_observe', 'AXTREE', 'WEBMCP_DISCOVER', 'WEBMCP_CALL',
+    'EXTRACT_STRUCTURED', 'CAPTURE_API', 'VERIFY_ACTION', 'REQUEST_HUMAN_HELP', 'DOWNLOAD_MEDIA',
     'GET_TEXT', 'GET_LINKS', 'FIND_ELEMENT', 'GET_TABLES', 'GET_FORMS',
-    'INSPECT', 'SCREENSHOT', 'GET_PAGE_INFO', 'GET_CONSOLE_LOGS'
+    'INSPECT', 'SCREENSHOT', 'PRINT_PDF', 'GET_PAGE_INFO', 'GET_CONSOLE_LOGS', 'GET_NETWORK_LOGS'
   ].includes(action)) {
     let urlToCheck = payload.url as string | undefined;
     if (!urlToCheck && payload.tabId) {
@@ -587,7 +675,7 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
     switch (action) {
       case 'BROWSER_STATUS':    result = await getBrowserStatus(); break;
       case 'BROWSER_BRIDGE_HEALTH':
-      case 'BRIDGE_HEALTH':     result = await getBridgeHealth(); break;
+      case 'BRIDGE_HEALTH':     result = await getBridgeHealth(payload); break;
       case 'GET_TABS':          result = await getTabs(); break;
       case 'GET_ACTIVE_TAB':    result = await getActiveTab(); break;
       case 'USE_TAB':           result = await useTab(payload); break;
@@ -644,6 +732,13 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
       case 'STOP_TASK':         result = await stopTask(payload); break;
       case 'GET_NETWORK_LOGS':  result = await getNetworkLogs(payload); break;
       case 'REQUEST_HUMAN_HELP': result = await requestHumanHelp(payload); break;
+      case 'EXECUTE_NATURAL_TASK':
+        result = await executeNaturalTask(
+          String(payload.prompt || ''),
+          String(payload.mode || 'auto'),
+          typeof payload.tabId === 'number' ? payload.tabId : undefined
+        );
+        break;
       default:
         throw new Error(`Unknown action: ${action}`);
     }
@@ -737,13 +832,18 @@ async function getBrowserStatus(): Promise<unknown> {
   };
 }
 
-async function getBridgeHealth(): Promise<unknown> {
+async function getBridgeHealth(payload: Record<string, unknown> = {}): Promise<unknown> {
   const tabs = await chrome.tabs.query({});
   const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
   const activeUrl = activeTabs[0]?.url || 'about:blank';
+  const { bridgePort } = await chrome.storage.local.get('bridgePort').catch(() => ({ bridgePort: undefined }));
+  const port = typeof bridgePort === 'number' && bridgePort > 0 ? bridgePort : 7483;
+  const httpTabs = tabs.filter((t) => t.url && /^https?:/i.test(t.url));
+  const summary = `Bridge: ${isConnected ? 'CONNECTED' : 'DISCONNECTED'} | Port: ${port} | Tabs: ${tabs.length} | Active: ${activeUrl}`;
   return {
     status: isConnected ? 'CONNECTED' : 'DISCONNECTED',
-    port: 7483,
+    port,
+    transport: activeTransport || 'auto',
     tabCount: tabs.length,
     activeTab: {
       id: activeTabs[0]?.id,
@@ -751,7 +851,19 @@ async function getBridgeHealth(): Promise<unknown> {
       url: activeUrl,
     },
     version: chrome.runtime.getManifest().version,
-    summary: `Bridge: ${isConnected ? 'CONNECTED' : 'DISCONNECTED'} | Port: 7483 | Tabs: ${tabs.length} | Active: ${activeUrl}`,
+    summary,
+    ...(payload.includeTabsSummary
+      ? {
+          tabsSummary: tabs.slice(0, 25).map((t) => ({
+            id: t.id,
+            title: (t.title || '').slice(0, 80),
+            url: (t.url || '').slice(0, 200),
+            active: Boolean(t.active),
+            http: Boolean(t.url && /^https?:/i.test(t.url)),
+          })),
+          httpTabCount: httpTabs.length,
+        }
+      : {}),
   };
 }
 
@@ -1052,15 +1164,19 @@ async function batchCompare(payload: Record<string, unknown>): Promise<unknown> 
   const rawUrls = (payload.urls as string[]) || [];
   if (!rawUrls || rawUrls.length === 0) throw new Error('urls array is required for batch compare');
 
-  // Limit concurrency to 3 tabs for safe execution
+  // Limit concurrency to 3 tabs for safe execution; always clean up spawned tabs
   const urls = rawUrls.slice(0, 3);
   broadcastAction(`Batch comparing ${urls.length} target URLs concurrently...`, 'MCP', 'pending');
+  const spawnedTabIds: number[] = [];
 
   const results = await Promise.all(
     urls.map(async (url) => {
+      let tabId: number | undefined;
       try {
         const tab = await chrome.tabs.create({ url, active: false });
         if (!tab.id) throw new Error('Failed to spawn tab');
+        tabId = tab.id;
+        spawnedTabIds.push(tab.id);
         await waitForTabLoad(tab.id);
 
         const [extract] = await chrome.scripting.executeScript({
@@ -1091,9 +1207,17 @@ async function batchCompare(payload: Record<string, unknown>): Promise<unknown> 
           price: 'N/A',
           error: err.message,
         };
+      } finally {
+        if (tabId) {
+          await chrome.tabs.remove(tabId).catch(() => {});
+        }
       }
     })
   );
+  for (const id of spawnedTabIds) {
+    // Ensure no tab survives even if a worker restart raced cleanup
+    chrome.tabs.get(id).then(() => chrome.tabs.remove(id)).catch(() => {});
+  }
 
   broadcastAction(`Completed batch comparison across ${results.length} tabs`, 'MCP', 'success');
   return {
@@ -1660,59 +1784,18 @@ async function clickElement(payload: Record<string, unknown>): Promise<unknown> 
   } catch {}
   const refSelector = payload.ref ? `[data-drishti-ref="${String(payload.ref)}"]` : null;
   const resolvedInputSelector = refSelector || (payload.selector as string) || null;
-  const learnedSel = await lookupLearnedSelector(hostname, resolvedInputSelector);
+  const cachedSelector =
+    !refSelector && typeof payload.cachedSelector === 'string' && payload.cachedSelector.trim()
+      ? payload.cachedSelector.trim()
+      : null;
+  const learnedSel =
+    (await lookupLearnedSelector(hostname, resolvedInputSelector)) ||
+    (cachedSelector && cachedSelector !== resolvedInputSelector ? cachedSelector : null);
 
   await yieldIfHumanActive();
 
   // Arm MAIN-world blob: download interceptor for 10s so AI-triggered blob downloads bypass OS Save As dialogs
-  await chrome.scripting
-    .executeScript({
-      target: { tabId: target },
-      world: 'MAIN',
-      func: () => {
-        const w = window as unknown as { __drishtiBlobHooked?: boolean; __drishtiBlobInterceptUntil?: number };
-        w.__drishtiBlobInterceptUntil = Date.now() + 10_000;
-        if (w.__drishtiBlobHooked) return;
-        w.__drishtiBlobHooked = true;
-        const origClick = HTMLAnchorElement.prototype.click;
-        HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement, ...args: unknown[]) {
-          if (
-            (w.__drishtiBlobInterceptUntil || 0) > Date.now() &&
-            this.hasAttribute('download') &&
-            typeof this.href === 'string' &&
-            this.href.startsWith('blob:')
-          ) {
-            const blobUrl = this.href;
-            const filename = this.getAttribute('download') || 'download.bin';
-            fetch(blobUrl)
-              .then((r) => r.blob())
-              .then((blob) => {
-                if (blob.size > 45 * 1024 * 1024) {
-                  // Too large for data: URL IPC; fall back to native click
-                  origClick.apply(this, args as []);
-                  return;
-                }
-                const reader = new FileReader();
-                reader.onloadend = () => {
-                  if (typeof reader.result === 'string') {
-                    window.postMessage(
-                      { source: 'DRISHTI_BLOB_DOWNLOAD', payload: { dataUrl: reader.result, filename } },
-                      '*'
-                    );
-                  }
-                };
-                reader.readAsDataURL(blob);
-              })
-              .catch(() => {
-                origClick.apply(this, args as []);
-              });
-            return;
-          }
-          return origClick.apply(this, args as []);
-        };
-      },
-    })
-    .catch(() => {});
+  await armBlobInterceptor(target);
 
   const runLocate = () =>
     chrome.scripting.executeScript({
@@ -1949,7 +2032,8 @@ async function clickElement(payload: Record<string, unknown>): Promise<unknown> 
 
   const clickStartedAt = Date.now();
   const locateMs = 0;
-  const isDoubleClick = Boolean(payload.doubleClick);
+  const clickCount = typeof payload.count === 'number' ? payload.count : Number(payload.count);
+  const isDoubleClick = Boolean(payload.doubleClick || clickCount >= 2);
   const prep = locateRes[0]?.result as {
     x: number;
     y: number;
@@ -1999,44 +2083,56 @@ async function clickElement(payload: Record<string, unknown>): Promise<unknown> 
       ? false
       : await trustedCdpClick(target, prep.x, prep.y, isDoubleClick);
 
-    clickRes = await chrome.scripting.executeScript({
-      target: { tabId: target },
-      func: async (selector: string | null, x: number | null, y: number | null, alreadyCdpClicked: boolean, dbl: boolean) => {
-        const el =
-          (document.querySelector('[data-drishti-pending-click="1"]') as HTMLElement | null) ||
-          (selector ? (document.querySelector(selector) as HTMLElement | null) : null) ||
-          (x !== null && y !== null ? (document.elementFromPoint(x, y) as HTMLElement | null) : null);
-        const prevExpanded = el?.getAttribute('aria-expanded');
-        const prevChecked = el instanceof HTMLInputElement ? el.checked : null;
-        const prevBodyLen = document.body?.innerText?.length || 0;
+    try {
+      clickRes = await chrome.scripting.executeScript({
+        target: { tabId: target },
+        func: async (selector: string | null, x: number | null, y: number | null, alreadyCdpClicked: boolean, dbl: boolean) => {
+          const el =
+            (document.querySelector('[data-drishti-pending-click="1"]') as HTMLElement | null) ||
+            (selector ? (document.querySelector(selector) as HTMLElement | null) : null) ||
+            (x !== null && y !== null ? (document.elementFromPoint(x, y) as HTMLElement | null) : null);
+          const prevExpanded = el?.getAttribute('aria-expanded');
+          const prevChecked = el instanceof HTMLInputElement ? el.checked : null;
+          const prevBodyLen = document.body?.innerText?.length || 0;
 
-        const isNavLink = Boolean(
-          el && (el.tagName === 'A' && el.getAttribute('href') && !el.getAttribute('href')!.startsWith('#')) ||
-          el?.closest('a[href]:not([href^="#"])')
-        );
+          const isNavLink = Boolean(
+            el && (el.tagName === 'A' && el.getAttribute('href') && !el.getAttribute('href')!.startsWith('#')) ||
+            el?.closest('a[href]:not([href^="#"])')
+          );
 
-        if (el) {
-          el.removeAttribute('data-drishti-pending-click');
-          if (!alreadyCdpClicked) {
-            if (dbl) {
-              el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
-            } else {
-              el.click();
+          if (el) {
+            el.removeAttribute('data-drishti-pending-click');
+            if (!alreadyCdpClicked) {
+              if (dbl) {
+                el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+              } else {
+                el.click();
+              }
             }
           }
-        }
 
-        await new Promise((r) => setTimeout(r, 80));
-        const changed =
-          !el ||
-          !el.isConnected ||
-          el.getAttribute('aria-expanded') !== prevExpanded ||
-          (el instanceof HTMLInputElement && el.checked !== prevChecked) ||
-          (document.body?.innerText?.length || 0) !== prevBodyLen;
-        return { verified: Boolean(el) || changed, isNavLink };
-      },
-      args: [resolvedInputSelector, (payload.x as number) ?? null, (payload.y as number) ?? null, cdpOk, isDoubleClick],
-    });
+          await new Promise((r) => setTimeout(r, 80));
+          const changed =
+            !el ||
+            !el.isConnected ||
+            el.getAttribute('aria-expanded') !== prevExpanded ||
+            (el instanceof HTMLInputElement && el.checked !== prevChecked) ||
+            (document.body?.innerText?.length || 0) !== prevBodyLen;
+          return { verified: Boolean(el) || changed, isNavLink };
+        },
+        args: [resolvedInputSelector, (payload.x as number) ?? null, (payload.y as number) ?? null, cdpOk, isDoubleClick],
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (/frame.*(removed|not found)|no frame|navigat/i.test(message)) {
+        // The trusted CDP click started a navigation and tore down the old frame
+        // before the in-page verification script could run. Treat it as a
+        // navigation-triggering click and let the wait loop confirm the new URL.
+        clickRes = [{ result: { verified: true, isNavLink: true } }];
+      } else {
+        throw err;
+      }
+    }
 
     if (prep.selfHealed && prep.resolvedSelector && hostname && payload.selector) {
       await recordLearnedSelector(hostname, String(payload.selector), String(prep.resolvedSelector));
@@ -2112,54 +2208,7 @@ async function typeText(payload: Record<string, unknown>): Promise<unknown> {
   await yieldIfHumanActive();
 
   // Arm MAIN-world blob: download interceptor for 10s so AI-triggered blob downloads bypass OS Save As dialogs
-  await chrome.scripting
-    .executeScript({
-      target: { tabId: target },
-      world: 'MAIN',
-      func: () => {
-        const w = window as unknown as { __drishtiBlobHooked?: boolean; __drishtiBlobInterceptUntil?: number };
-        w.__drishtiBlobInterceptUntil = Date.now() + 10_000;
-        if (w.__drishtiBlobHooked) return;
-        w.__drishtiBlobHooked = true;
-        const origClick = HTMLAnchorElement.prototype.click;
-        HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement, ...args: unknown[]) {
-          if (
-            (w.__drishtiBlobInterceptUntil || 0) > Date.now() &&
-            this.hasAttribute('download') &&
-            typeof this.href === 'string' &&
-            this.href.startsWith('blob:')
-          ) {
-            const blobUrl = this.href;
-            const filename = this.getAttribute('download') || 'download.bin';
-            fetch(blobUrl)
-              .then((r) => r.blob())
-              .then((blob) => {
-                if (blob.size > 45 * 1024 * 1024) {
-                  // Too large for data: URL IPC; fall back to native click
-                  origClick.apply(this, args as []);
-                  return;
-                }
-                const reader = new FileReader();
-                reader.onloadend = () => {
-                  if (typeof reader.result === 'string') {
-                    window.postMessage(
-                      { source: 'DRISHTI_BLOB_DOWNLOAD', payload: { dataUrl: reader.result, filename } },
-                      '*'
-                    );
-                  }
-                };
-                reader.readAsDataURL(blob);
-              })
-              .catch(() => {
-                origClick.apply(this, args as []);
-              });
-            return;
-          }
-          return origClick.apply(this, args as []);
-        };
-      },
-    })
-    .catch(() => {});
+  await armBlobInterceptor(target);
 
   const typeStartedAt = Date.now();
   const resolvedTypeSelector =
@@ -2681,7 +2730,7 @@ async function attachDevTelemetry(tabId?: number): Promise<{ attached: boolean; 
   if (!target) return { attached: false };
 
   const tab = await chrome.tabs.get(target).catch(() => null);
-  if (!tab?.url) {
+  if (!tab?.url || !/^https?:/i.test(tab.url)) {
     return { attached: false, tabId: target };
   }
   try {
@@ -2826,22 +2875,88 @@ async function groupTabs(payload: Record<string, unknown>): Promise<unknown> {
   return { groupId, tabIds, groupName: payload.groupName ?? null };
 }
 
+const WORKFLOW_TOOL_ACTION_MAP: Record<string, string> = {
+  browser_navigate: 'NAVIGATE',
+  browser_back: 'GO_BACK',
+  browser_forward: 'GO_FORWARD',
+  browser_reload: 'RELOAD',
+  browser_wait: 'WAIT',
+  browser_wait_for: 'WAIT_FOR',
+  browser_list_tabs: 'GET_TABS',
+  browser_new_tab: 'NEW_TAB',
+  browser_switch_tab: 'SWITCH_TAB',
+  browser_close_tab: 'CLOSE_TAB',
+  browser_group_tabs: 'GROUP_TABS',
+  browser_use_tab: 'USE_TAB',
+  browser_click: 'CLICK',
+  browser_double_click: 'DOUBLE_CLICK',
+  browser_hover: 'HOVER',
+  browser_type: 'TYPE',
+  browser_fill: 'TYPE',
+  browser_press_key: 'PRESS_KEY',
+  browser_scroll: 'SCROLL',
+  browser_select: 'SELECT_OPTION',
+  browser_drag: 'DRAG',
+  browser_scroll_into_view: 'SCROLL_INTO_VIEW',
+  browser_get_text: 'GET_TEXT',
+  browser_evaluate: 'EVALUATE',
+  browser_read: 'READ_PAGE',
+  browser_grep: 'GREP_PAGE',
+  browser_get_links: 'GET_LINKS',
+  browser_find_element: 'FIND_ELEMENT',
+  browser_get_tables: 'GET_TABLES',
+  browser_get_forms: 'GET_FORMS',
+  browser_snapshot: 'GET_DOM_SNAPSHOT',
+  browser_observe: 'OBSERVE',
+  browser_axtree: 'AXTREE',
+  browser_webmcp_discover: 'WEBMCP_DISCOVER',
+  browser_webmcp_call: 'WEBMCP_CALL',
+  browser_extract_structured: 'EXTRACT_STRUCTURED',
+  browser_capture_api: 'CAPTURE_API',
+  browser_inspect: 'INSPECT',
+  browser_get_page_info: 'GET_PAGE_INFO',
+  browser_screenshot: 'SCREENSHOT',
+  browser_print_pdf: 'PRINT_PDF',
+  browser_batch_compare: 'BATCH_COMPARE',
+  browser_download: 'DOWNLOAD_MEDIA',
+  browser_wait_download: 'WAIT_DOWNLOAD',
+  browser_verify_action: 'VERIFY_ACTION',
+  browser_request_human_help: 'REQUEST_HUMAN_HELP',
+  browser_console: 'GET_CONSOLE_LOGS',
+  browser_get_errors: 'GET_CONSOLE_LOGS',
+  browser_network_inspect: 'GET_NETWORK_LOGS',
+};
+
 async function executeWorkflow(payload: Record<string, unknown>): Promise<unknown> {
   const steps = payload.steps as Array<{ tool: string; params?: Record<string, unknown> }> | undefined;
   if (!steps?.length) throw new Error('steps array is required');
+  const mode = String(payload.mode || 'auto');
+  if (!['auto', 'manual', 'assisted'].includes(mode)) {
+    throw new Error(`Invalid workflow mode: ${mode}. Expected auto, manual, or assisted.`);
+  }
+  if (mode !== 'auto') {
+    throw new Error(`Workflow mode "${mode}" requires explicit human approval in the sidepanel; autonomous bridge execution only supports mode "auto".`);
+  }
+  const planned = steps.map((step, idx) => {
+    const tool = String(step?.tool || '');
+    const action = WORKFLOW_TOOL_ACTION_MAP[tool];
+    if (!action) {
+      throw new Error(`Unsupported workflow tool at step ${idx + 1}: ${tool || '(empty)'}`);
+    }
+    return { step, action };
+  });
   currentTaskId = `wf-${Date.now()}`;
   currentTaskStatus = 'running';
   currentTaskSteps = [];
   taskAborted = false;
 
   const results: Array<{ step: number; tool: string; ok: boolean; result?: unknown; error?: string }> = [];
-  for (let i = 0; i < steps.length; i++) {
+  for (let i = 0; i < planned.length; i++) {
     if (taskAborted) {
       currentTaskStatus = 'failed';
-      break;
+      return { taskId: currentTaskId, completed: i, ok: false, aborted: true, results };
     }
-    const step = steps[i];
-    const action = step.tool.replace(/^browser_/, '').toUpperCase();
+    const { step, action } = planned[i];
     const params = payload.tabId ? { ...(step.params ?? {}), tabId: payload.tabId } : (step.params ?? {});
     try {
       const r = await handleCommand(action, params);
@@ -2881,7 +2996,9 @@ async function verifyAction(payload: Record<string, unknown>): Promise<unknown> 
     .filter((w) => w.length > 3);
   const haystack = `${snap?.title || ''} ${snap?.url || ''} ${pageText}`.toLowerCase();
   const matchedKeywords = keywords.filter((k) => haystack.includes(k));
-  const verified = Boolean(snap?.url) && (keywords.length === 0 || matchedKeywords.length > 0 || (snap?.elements?.length ?? 0) > 0);
+  const verified = keywords.length === 0
+    ? Boolean(snap?.url)
+    : Boolean(snap?.url) && matchedKeywords.length >= Math.ceil(keywords.length * 0.6);
   const screenshot = payload.screenshot ? await takeScreenshot({ tabId: target }) : undefined;
 
   return {
@@ -2940,21 +3057,73 @@ async function requestHumanHelp(payload: Record<string, unknown>): Promise<unkno
   return { paused: true, kind, reason, timestamp: Date.now() };
 }
 
+const TELEMETRY_MAX_ENTRIES = 100;
+let telemetryWriteQueue: Promise<void> = Promise.resolve();
+
+function persistTelemetryEntry(
+  kind: 'console' | 'network',
+  entry: Record<string, unknown>,
+  tabId: number
+): Promise<void> {
+  const key = kind === 'console' ? 'consoleLogs' : 'networkErrors';
+  const normalized = { ...entry, tabId };
+  const write = async () => {
+    const stored = await chrome.storage.session.get([key]);
+    const list = Array.isArray(stored[key])
+      ? (stored[key] as unknown[]).slice(-(TELEMETRY_MAX_ENTRIES - 1))
+      : [];
+    list.push(normalized);
+    await chrome.storage.session.set({ [key]: list });
+  };
+  telemetryWriteQueue = telemetryWriteQueue.then(write, write).catch(() => {});
+  return telemetryWriteQueue;
+}
+
 async function getDevTelemetry(tabId?: number): Promise<{ consoleLogs: unknown[]; networkErrors: unknown[] }> {
   await attachDevTelemetry(tabId).catch(() => {});
   const result = await chrome.storage.session.get(['consoleLogs', 'networkErrors']);
-  return {
-    consoleLogs: Array.isArray(result.consoleLogs) ? result.consoleLogs : [],
-    networkErrors: Array.isArray(result.networkErrors) ? result.networkErrors : [],
-  };
+  const consoleLogs = Array.isArray(result.consoleLogs) ? (result.consoleLogs as unknown[]) : [];
+  const networkErrors = Array.isArray(result.networkErrors) ? (result.networkErrors as unknown[]) : [];
+  if (typeof tabId === 'number') {
+    return {
+      consoleLogs: consoleLogs.filter((e) => (e as { tabId?: number })?.tabId === tabId),
+      networkErrors: networkErrors.filter((e) => (e as { tabId?: number })?.tabId === tabId),
+    };
+  }
+  return { consoleLogs, networkErrors };
 }
 
 async function waitCommand(payload: Record<string, unknown>): Promise<unknown> {
-  const ms = (payload.ms as number) || 1000;
-  await new Promise(resolve =>
-    setTimeout(resolve, Math.min(ms, 10000))
-  );
-  return { waited: ms + 'ms' };
+  const rawMs = Number(payload.ms);
+  const ms = Number.isFinite(rawMs) && rawMs >= 0 ? Math.min(rawMs, 60000) : 1000;
+  const selector = typeof payload.selector === 'string' && payload.selector.trim() ? payload.selector.trim() : null;
+  const started = Date.now();
+  if (!selector) {
+    await new Promise(resolve => setTimeout(resolve, ms));
+    return { waited: ms + 'ms', waitedMs: ms };
+  }
+  const target = await resolveTargetTab(payload);
+  const timeout = Math.max(ms, 200);
+  let matched = false;
+  while (Date.now() - started < timeout) {
+    try {
+      const res = await chrome.scripting.executeScript({
+        target: { tabId: target },
+        func: (sel: string) => Boolean(document.querySelector(sel)),
+        args: [selector],
+      });
+      if (res[0]?.result === true) {
+        matched = true;
+        break;
+      }
+    } catch {
+      // Page may still be navigating while we poll
+    }
+    if (Date.now() - started >= timeout) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  const waitedMs = Date.now() - started;
+  return { waited: waitedMs + 'ms', waitedMs, selector, matched, ...(matched ? {} : { timedOut: true }) };
 }
 
 async function waitIdle(payload: Record<string, unknown>): Promise<unknown> {
@@ -2997,141 +3166,93 @@ async function waitIdle(payload: Record<string, unknown>): Promise<unknown> {
   return res[0]?.result ?? { settled: true, waitedMs: 0 };
 }
 
-async function executeNaturalTask(prompt: string, _mode: string, tabId?: number): Promise<{ success: boolean; steps: string[] }> {
+async function executeNaturalTask(prompt: string, mode: string, tabId?: number): Promise<{ success: boolean; steps: string[] }> {
   const { automationEnabled } = await chrome.storage.local.get('automationEnabled');
   if (automationEnabled === false) {
     const errorMsg = 'AI Automation is PAUSED by user via extension master toggle';
     broadcastAction(errorMsg, 'SAFETY', 'error');
     throw new Error(errorMsg);
   }
+  const normalizedPrompt = String(prompt || '').trim();
+  if (!normalizedPrompt) throw new Error('prompt is required');
   taskAborted = false;
+  broadcastAction(`Autonomous Agent Plan: "${normalizedPrompt.slice(0, 50)}..."`, 'PLAN', 'pending');
 
-  const steps: string[] = [];
-  const lower = prompt.toLowerCase();
-  broadcastAction(`Autonomous Agent Plan: "${prompt.slice(0, 50)}..."`, 'PLAN', 'pending');
+  const targetTabId = tabId || (await resolveDefaultTabId());
+  if (!targetTabId) throw new Error('No target tab available for natural task');
 
-  let targetTabId = tabId || (await resolveDefaultTabId());
-  if (!targetTabId) {
-    const active = await chrome.tabs.query({ active: true, currentWindow: true });
-    targetTabId = active[0]?.id;
+  // Dispatch mission through whichever bridge transport is active (Native Messaging or WebSocket)
+  if (!isConnected && bridgeEnabled) {
+    await connectToBridge(false).catch(() => {});
+  }
+  if (!isConnected) {
+    const errorMsg = 'Local bridge is not connected. Start the bridge and reload the extension before running autonomous missions.';
+    broadcastAction(errorMsg, 'SAFETY', 'error');
+    throw new Error(errorMsg);
   }
 
-  // If Bridge is connected, dispatch mission directly to Antigravity / Universal MCP Inbox!
-  if (socket && socket.readyState === WebSocket.OPEN && isConnected) {
-    let tabUrl = '';
-    let tabTitle = '';
-    if (targetTabId) {
-      try {
-        const t = await chrome.tabs.get(targetTabId);
-        tabUrl = t?.url || '';
-        tabTitle = t?.title || '';
-      } catch {}
-    }
+  let tabUrl = '';
+  let tabTitle = '';
+  try {
+    const t = await chrome.tabs.get(targetTabId);
+    tabUrl = t?.url || '';
+    tabTitle = t?.title || '';
+  } catch {}
 
-    const dispatchId = 'disp-' + Date.now().toString(36);
-    const dispatchResult = await new Promise<{ success: boolean; steps: string[]; dispatchedTo?: string; missionId?: string }>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pendingBridgeDispatches.delete(dispatchId);
-        reject(new Error('Bridge mission dispatch timed out'));
-      }, 15000);
+  const dispatchId = 'disp-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  const dispatchResult = await new Promise<{ success: boolean; steps: string[]; dispatchedTo?: string; missionId?: string }>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      pendingBridgeDispatches.delete(dispatchId);
+      reject(new Error('Bridge mission dispatch timed out after 15000ms'));
+    }, 15000);
 
-      pendingBridgeDispatches.set(dispatchId, {
-        resolve: (val) => { clearTimeout(timer); resolve(val); },
-        reject: (err) => { clearTimeout(timer); reject(err); },
-      });
-
-      socket!.send(JSON.stringify({
-        type: 'dispatch_mission',
-        id: dispatchId,
-        payload: { prompt, mode: _mode, tabId: targetTabId, url: tabUrl, title: tabTitle },
-      }));
+    pendingBridgeDispatches.set(dispatchId, {
+      resolve: (val) => { if (settled) return; settled = true; clearTimeout(timer); resolve(val); },
+      reject: (err) => { if (settled) return; settled = true; clearTimeout(timer); reject(err); },
     });
 
-    broadcastAction(
-      dispatchResult.dispatchedTo === 'antigravity'
-        ? `Sent to Antigravity (${dispatchResult.missionId})`
-        : `Queued in MCP Agent Inbox (${dispatchResult.missionId})`,
-      'AGENT',
-      'success'
-    );
-    return dispatchResult;
-  }
-
-  // Offline Fallback: Step 1: Navigation or observation
-  if (lower.includes('google') || lower.includes('search')) {
-    if (taskAborted) throw new Error('Task aborted by user');
-    broadcastAction('Navigating to Google Search Engine', 'NAV', 'pending');
-    await chrome.tabs.update(targetTabId!, { url: 'https://www.google.com' });
-    await new Promise(r => setTimeout(r, 1800));
-    if (taskAborted) throw new Error('Task aborted by user');
-    broadcastAction('Google loaded successfully', 'NAV', 'success');
-    steps.push('Navigated to https://www.google.com');
-
-    // Extract query
-    let query = 'Java DSA tutorials';
-    const match = prompt.match(/search\s+([^,]+)/i);
-    if (match && match[1]) {
-      query = match[1].trim();
+    const sent = sendBridgeMessage({
+      type: 'dispatch_mission',
+      id: dispatchId,
+      payload: { prompt: normalizedPrompt, mode: mode || 'auto', tabId: targetTabId, url: tabUrl, title: tabTitle },
+    });
+    if (!sent && !settled) {
+      settled = true;
+      clearTimeout(timer);
+      pendingBridgeDispatches.delete(dispatchId);
+      reject(new Error('Failed to send mission to local bridge (transport unavailable)'));
     }
+  });
 
-    broadcastAction(`Typing query: "${query}"`, 'TYPE', 'pending');
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId: targetTabId! },
-        func: (q) => {
-          const input = document.querySelector('textarea[name="q"], input[name="q"]') as HTMLInputElement | HTMLTextAreaElement;
-          if (input) {
-            input.value = q;
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            const form = input.form;
-            if (form) form.requestSubmit();
-          }
-        },
-        args: [query],
-      });
-      broadcastAction(`Submitted search for "${query}"`, 'TYPE', 'success');
-      steps.push(`Executed search query: ${query}`);
-    } catch {
-      broadcastAction(`Typed query into active element`, 'TYPE', 'success');
-    }
-
-    await new Promise(r => setTimeout(r, 1800));
-    broadcastAction('Inspecting search result DOM nodes', 'OBSERVE', 'pending');
-    steps.push('Extracted top search result listings');
-    broadcastAction('AI Mission Completed Successfully', 'DONE', 'success');
-  } else if (lower.includes('screenshot')) {
-    broadcastAction('Capturing high-resolution viewport screenshot', 'VISUAL', 'pending');
-    await takeScreenshot({});
-    broadcastAction('Screenshot captured and verified', 'VISUAL', 'success');
-    steps.push('Captured high-resolution screenshot');
-    broadcastAction('AI Mission Completed Successfully', 'DONE', 'success');
-  } else if (lower.includes('table') || lower.includes('data')) {
-    broadcastAction('Scanning active tab for HTML data tables', 'EXTRACT', 'pending');
-    await new Promise(r => setTimeout(r, 600));
-    broadcastAction('Extracted tabular dataset to structured JSON', 'EXTRACT', 'success');
-    steps.push('Extracted structured tabular dataset');
-    broadcastAction('AI Mission Completed Successfully', 'DONE', 'success');
-  } else {
-    broadcastAction(`Inspecting active tab DOM structure`, 'OBSERVE', 'pending');
-    await getPageInfo({});
-    broadcastAction(`Extracted element tree & metadata`, 'OBSERVE', 'success');
-    steps.push('Analyzed semantic DOM and accessibility tree');
-    broadcastAction('AI Mission Completed Successfully', 'DONE', 'success');
-  }
-
-  return { success: true, steps };
+  broadcastAction(
+    dispatchResult.dispatchedTo === 'antigravity'
+      ? `Sent to Antigravity (${dispatchResult.missionId})`
+      : `Queued in MCP Agent Inbox (${dispatchResult.missionId})`,
+    'AGENT',
+    'success'
+  );
+  return dispatchResult;
 }
 
 // --- Init ---
 connectToBridge();
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete' && tab?.url) {
-    attachDevTelemetry(tabId).catch(() => {});
+  if (changeInfo.status === 'complete' && tab?.url && /^https?:/i.test(tab.url)) {
+    chrome.storage.local
+      .get('automationEnabled')
+      .then(({ automationEnabled }) => {
+        if (automationEnabled === false) return;
+        return attachDevTelemetry(tabId).catch(() => {});
+      })
+      .catch(() => {});
   }
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'GET_STATUS') {
     sendResponse({
       connected: isConnected,
@@ -3234,17 +3355,92 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     });
     return true;
   }
+  if (msg.type === 'DEV_TELEMETRY') {
+    const tabId = sender.tab?.id;
+    const kind = msg.kind === 'network' ? 'network' : msg.kind === 'console' ? 'console' : null;
+    const raw = msg.entry && typeof msg.entry === 'object' ? (msg.entry as Record<string, unknown>) : null;
+    if (!kind || !raw || typeof tabId !== 'number') {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const timestamp =
+      typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp) ? raw.timestamp : Date.now();
+    const safeEntry: Record<string, unknown> =
+      kind === 'console'
+        ? {
+            level: ['log', 'info', 'warn', 'error'].includes(String(raw.level))
+              ? String(raw.level)
+              : 'error',
+            message: String(raw.message ?? '').slice(0, 2000),
+            url: String(raw.url ?? '').slice(0, 500),
+            timestamp,
+          }
+        : {
+            method: String(raw.method ?? 'GET').slice(0, 16),
+            url: String(raw.url ?? '').slice(0, 500),
+            status: Number.isFinite(Number(raw.status)) ? Number(raw.status) : 0,
+            message: String(raw.message ?? '').slice(0, 500),
+            timestamp,
+          };
+    persistTelemetryEntry(kind, safeEntry, tabId)
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
   if (msg.type === 'SILENT_BLOB_DOWNLOAD' && typeof msg.dataUrl === 'string') {
+    const senderTabId = sender.tab?.id;
+    if (typeof senderTabId !== 'number') {
+      sendResponse({ ok: false, error: 'SILENT_BLOB_DOWNLOAD must originate from a browser tab' });
+      return false;
+    }
+    const nonceEntry = activeBlobNonces.get(senderTabId);
+    if (
+      !nonceEntry ||
+      nonceEntry.expiresAt <= Date.now() ||
+      typeof msg.nonce !== 'string' ||
+      msg.nonce !== nonceEntry.nonce
+    ) {
+      sendResponse({ ok: false, error: 'Blob download nonce is missing, invalid, or expired' });
+      return false;
+    }
+    activeBlobNonces.delete(senderTabId);
+
+    const dataUrl = msg.dataUrl;
+    const parsed = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+)((?:;[^;,]+)*),([\s\S]*)$/i.exec(dataUrl);
+    const mime = (parsed?.[1] || '').toLowerCase();
+    const params = (parsed?.[2] || '').toLowerCase();
+    const payload = parsed?.[3] || '';
+    const blockedMime =
+      /^(text\/html|application\/xhtml\+xml|image\/svg\+xml|application\/javascript|text\/javascript|application\/x-javascript)$/;
+    if (!parsed || !params.includes(';base64') || blockedMime.test(mime)) {
+      sendResponse({ ok: false, error: 'Unsupported or invalid blob data URL' });
+      return false;
+    }
+    const estimatedBytes = Math.floor((payload.length * 3) / 4);
+    if (estimatedBytes > 45 * 1024 * 1024) {
+      sendResponse({ ok: false, error: 'Blob exceeds the 45MB silent download limit' });
+      return false;
+    }
+
     const baseName = String(msg.filename || 'download.bin').split(/[/\\]/).pop() || 'download.bin';
-    const safeName = baseName.replace(/[<>:"/\\|?*]/g, '_');
-    chrome.downloads
-      .download({
-        url: msg.dataUrl,
-        filename: `drishti-downloads/${safeName}`,
-        saveAs: false,
-        conflictAction: 'uniquify',
+    const safeName =
+      baseName.replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').slice(0, 180) || 'download.bin';
+    chrome.storage.local
+      .get('automationEnabled')
+      .then(({ automationEnabled }) => {
+        if (automationEnabled === false) {
+          sendResponse({ ok: false, error: 'AI automation is paused' });
+          return;
+        }
+        return chrome.downloads
+          .download({
+            url: dataUrl,
+            filename: `drishti-downloads/${safeName}`,
+            saveAs: false,
+            conflictAction: 'uniquify',
+          })
+          .then((id) => sendResponse({ ok: true, id }));
       })
-      .then((id) => sendResponse({ ok: true, id }))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
@@ -3508,8 +3704,22 @@ async function getPageLinks(payload: Record<string, unknown>): Promise<unknown> 
           type: href.startsWith(window.location.origin) ? 'internal' : 'external',
         };
       });
+      const needle = filter ? filter.toLowerCase() : '';
+      let matcher: RegExp | null = null;
+      if (filter) {
+        try {
+          matcher = new RegExp(filter, 'i');
+        } catch {
+          matcher = null;
+        }
+      }
+      const matches = (value: string) => {
+        if (!filter) return true;
+        const v = value.toLowerCase();
+        return v.includes(needle) || Boolean(matcher && matcher.test(value));
+      };
       const filtered = filter
-        ? links.filter((l) => l.text.toLowerCase().includes(filter.toLowerCase()) || l.href.toLowerCase().includes(filter.toLowerCase()))
+        ? links.filter((l) => matches(l.text) || matches(l.href))
         : links;
       return { count: filtered.length, links: filtered.slice(0, 200) };
     },
@@ -3561,7 +3771,7 @@ async function findPageElement(payload: Record<string, unknown>): Promise<unknow
             const ref = el.getAttribute('data-drishti-ref') || `@f${matches.length + 1}`;
             try { el.setAttribute('data-drishti-ref', ref); } catch {}
             matches.push({
-              selector: el.id ? `#${el.id}` : `[data-drishti-ref="${ref}"]`,
+              selector: el.id ? `#${CSS.escape(el.id)}` : `[data-drishti-ref="${ref}"]`,
               ref,
               tag: el.tagName.toLowerCase(),
               role: role || undefined,
@@ -3607,7 +3817,7 @@ async function getPageForms(payload: Record<string, unknown>): Promise<unknown> 
         const labelEl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : el.closest('label');
         const type = el.tagName.toLowerCase() === 'input' ? inp.type || 'text' : el.tagName.toLowerCase();
         return {
-          selector: id ? `#${id}` : inp.name ? `[name="${inp.name}"]` : `${el.tagName.toLowerCase()}:nth-of-type(${i + 1})`,
+          selector: id ? `#${CSS.escape(id)}` : inp.name ? `[name="${CSS.escape(inp.name)}"]` : `${el.tagName.toLowerCase()}:nth-of-type(${i + 1})`,
           name: inp.name || undefined,
           type,
           label: (labelEl?.textContent || el.getAttribute('aria-label') || '').trim() || undefined,
@@ -3734,7 +3944,8 @@ async function waitForCondition(payload: Record<string, unknown>): Promise<unkno
   const target = await resolveTargetTab(payload);
   const selector = (payload.selector as string) || null;
   const text = (payload.text as string) || null;
-  const timeout = Math.min(Math.max(200, Number(payload.timeoutMs ?? payload.timeout ?? 15000)), 25000);
+  const rawTimeout = Number(payload.timeoutMs ?? payload.timeout);
+  const timeout = Math.min(Math.max(200, Number.isFinite(rawTimeout) ? rawTimeout : 15000), 25000);
   const start = Date.now();
 
   while (Date.now() - start < timeout) {
@@ -3844,6 +4055,7 @@ async function useTab(payload: Record<string, unknown>): Promise<unknown> {
 async function downloadMedia(payload: Record<string, unknown>): Promise<unknown> {
   const url = String(payload.url || '');
   if (!url) throw new Error('url is required for DOWNLOAD_MEDIA');
+  if (!/^https?:\/\//i.test(url)) throw new Error('DOWNLOAD_MEDIA only accepts http(s) URLs');
   const subfolder = String(payload.subfolder || 'drishti-downloads').replace(/[^a-zA-Z0-9_-]/g, '_');
   pendingDownloadSubfolders.set(url, subfolder);
 
@@ -3858,22 +4070,46 @@ async function downloadMedia(payload: Record<string, unknown>): Promise<unknown>
     conflictAction: 'uniquify',
   });
 
-  // Wait up to 30s for download completion
-  const completed = await new Promise<{ id: number; filename: string; fileSize: number; state: string }>((resolve, reject) => {
-    const started = Date.now();
-    const timer = setInterval(async () => {
-      const [item] = await chrome.downloads.search({ id: downloadId });
-      if (item?.state === 'complete') {
-        clearInterval(timer);
-        resolve({ id: downloadId, filename: item.filename, fileSize: item.fileSize, state: item.state });
-      } else if (item?.state === 'interrupted') {
-        clearInterval(timer);
-        reject(new Error(`Download interrupted: ${item.error || 'unknown'}`));
-      } else if (Date.now() - started > 30000) {
-        clearInterval(timer);
-        resolve({ id: downloadId, filename: item?.filename || requestedFilename || '', fileSize: item?.bytesReceived || 0, state: item?.state || 'in_progress' });
+  // Poll up to 30s for download completion without overlapping async callbacks
+  const started = Date.now();
+  const completed = await new Promise<{ id: number; filename: string; fileSize: number; state: string; timedOut?: boolean }>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: (arg: any) => void, arg: any) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(arg);
+    };
+    const poll = async () => {
+      if (settled) return;
+      try {
+        const [item] = await chrome.downloads.search({ id: downloadId });
+        if (settled) return;
+        if (item?.state === 'complete') {
+          finish(resolve, { id: downloadId, filename: item.filename, fileSize: item.fileSize, state: item.state });
+          return;
+        }
+        if (item?.state === 'interrupted') {
+          finish(reject, new Error(`Download interrupted: ${item.error || 'unknown'}`));
+          return;
+        }
+        if (Date.now() - started > 30000) {
+          finish(resolve, {
+            id: downloadId,
+            filename: item?.filename || requestedFilename || '',
+            fileSize: item?.bytesReceived || 0,
+            state: item?.state || 'in_progress',
+            timedOut: true,
+          });
+          return;
+        }
+      } catch (err) {
+        finish(reject, err instanceof Error ? err : new Error(String(err)));
+        return;
       }
-    }, 300);
+      timer = setTimeout(poll, 300);
+    };
+    let timer: ReturnType<typeof setTimeout> = setTimeout(poll, 300);
   });
 
   return completed;
@@ -3898,48 +4134,74 @@ async function getDownloadStatus(payload: Record<string, unknown>): Promise<unkn
 
 async function waitDownload(payload: Record<string, unknown>): Promise<unknown> {
   const downloadId = payload.downloadId ? Number(payload.downloadId) : undefined;
-  const timeoutMs = Math.min(Math.max(Number(payload.timeoutSeconds ?? 120) * 1000, 1000), 1800_000);
+  const rawTimeoutMs =
+    payload.timeoutMs !== undefined
+      ? Number(payload.timeoutMs)
+      : payload.timeoutSeconds !== undefined
+        ? Number(payload.timeoutSeconds) * 1000
+        : 120000;
+  const timeoutMs = Math.min(Math.max(Number.isFinite(rawTimeoutMs) ? rawTimeoutMs : 120000, 1000), 1800_000);
   const started = Date.now();
 
   return new Promise((resolve, reject) => {
-    const timer = setInterval(async () => {
-      const items = await chrome.downloads.search(
-        downloadId ? { id: downloadId } : { limit: 1, orderBy: ['-startTime'] }
-      );
-      const item = items[0];
-      if (!item) {
-        if (Date.now() - started > 5000) {
-          clearInterval(timer);
-          reject(new Error('No active download found to wait for.'));
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (fn: (arg: any) => void, arg: any) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn(arg);
+    };
+    const poll = async () => {
+      if (settled) return;
+      try {
+        const items = await chrome.downloads.search(
+          downloadId ? { id: downloadId } : { limit: 1, orderBy: ['-startTime'] }
+        );
+        if (settled) return;
+        const item = items[0];
+        if (!item) {
+          if (Date.now() - started > 5000) {
+            finish(reject, new Error('No active download found to wait for.'));
+            return;
+          }
+          timer = setTimeout(poll, 1000);
+          return;
         }
+        const percent = item.totalBytes > 0 ? Math.round((item.bytesReceived / item.totalBytes) * 100) : null;
+        if (item.state === 'complete') {
+          finish(resolve, {
+            id: item.id,
+            filename: item.filename,
+            fileSize: item.fileSize || item.bytesReceived,
+            state: item.state,
+            percent: 100,
+          });
+          return;
+        }
+        if (item.state === 'interrupted') {
+          finish(reject, new Error(`Download interrupted: ${item.error || 'unknown'}`));
+          return;
+        }
+        if (Date.now() - started >= timeoutMs) {
+          finish(resolve, {
+            id: item.id,
+            filename: item.filename,
+            bytesReceived: item.bytesReceived,
+            totalBytes: item.totalBytes,
+            percent,
+            state: item.state,
+            timedOut: true,
+          });
+          return;
+        }
+      } catch (err) {
+        finish(reject, err instanceof Error ? err : new Error(String(err)));
         return;
       }
-      const percent = item.totalBytes > 0 ? Math.round((item.bytesReceived / item.totalBytes) * 100) : null;
-      if (item.state === 'complete') {
-        clearInterval(timer);
-        resolve({
-          id: item.id,
-          filename: item.filename,
-          fileSize: item.fileSize || item.bytesReceived,
-          state: item.state,
-          percent: 100,
-        });
-      } else if (item.state === 'interrupted') {
-        clearInterval(timer);
-        reject(new Error(`Download interrupted: ${item.error || 'unknown'}`));
-      } else if (Date.now() - started >= timeoutMs) {
-        clearInterval(timer);
-        resolve({
-          id: item.id,
-          filename: item.filename,
-          bytesReceived: item.bytesReceived,
-          totalBytes: item.totalBytes,
-          percent,
-          state: item.state,
-          timedOut: true,
-        });
-      }
-    }, 1000);
+      timer = setTimeout(poll, 1000);
+    };
+    timer = setTimeout(poll, 1000);
   });
 }
 
@@ -3954,7 +4216,7 @@ async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
   const depth = Math.min(Math.max(Number(payload.depth ?? 6) || 6, 2), 12);
 
   await cdpSession.sendCommand(target, 'Accessibility.enable', {});
-  const res = (await cdpSession.sendCommand(target, 'Accessibility.getFullAXTree', { depth })) as {
+  let res: {
     nodes?: Array<{
       ignored?: boolean;
       role?: { value?: string };
@@ -3963,7 +4225,11 @@ async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
       backendDOMNodeId?: number;
     }>;
   };
-  await cdpSession.sendCommand(target, 'Accessibility.disable', {}).catch(() => {});
+  try {
+    res = (await cdpSession.sendCommand(target, 'Accessibility.getFullAXTree', { depth })) as typeof res;
+  } finally {
+    await cdpSession.sendCommand(target, 'Accessibility.disable', {}).catch(() => {});
+  }
 
   const KEEP_ROLES = new Set([
     'button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio',
@@ -4161,23 +4427,37 @@ async function captureApi(payload: Record<string, unknown>): Promise<unknown> {
   const urlPattern = String(payload.urlPattern || payload.pattern || '');
   if (!urlPattern) throw new Error('urlPattern is required for CAPTURE_API');
   const timeoutMs = Math.min(Math.max(Number(payload.timeoutMs ?? 8000) || 8000, 500), 30000);
+  let urlMatcher: RegExp;
+  try {
+    urlMatcher = new RegExp(urlPattern, 'i');
+  } catch {
+    urlMatcher = new RegExp(urlPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  }
 
-  await cdpSession.sendCommand(target, 'Network.enable', {});
   return new Promise((resolve) => {
     let done = false;
+    let settled = false;
+    let cleanupDone = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const pendingRequests = new Map<string, { url: string; status: number; mimeType: string }>();
 
     const cleanup = () => {
+      if (cleanupDone) return;
+      cleanupDone = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
       chrome.debugger.onEvent.removeListener(onNetEvent);
       cdpSession.sendCommand(target, 'Network.disable', {}).catch(() => {});
     };
 
-    const timer = setTimeout(() => {
-      if (done) return;
-      done = true;
+    const settle = (value: unknown) => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      resolve({ matched: false, timedOut: true, urlPattern });
-    }, timeoutMs);
+      resolve(value);
+    };
 
     const onNetEvent = async (
       source: chrome.debugger.Debuggee,
@@ -4185,21 +4465,21 @@ async function captureApi(payload: Record<string, unknown>): Promise<unknown> {
       params?: Object
     ) => {
       const p = params as Record<string, unknown> | undefined;
-      if (done || source.tabId !== target || !p) return;
+      if (settled || done || source.tabId !== target || !p) return;
       if (method === 'Network.responseReceived') {
         const resp = p.response as { url?: string; status?: number; mimeType?: string } | undefined;
         const reqId = String(p.requestId || '');
         const url = resp?.url || '';
         const mime = resp?.mimeType || '';
-        if (url.includes(urlPattern) && /json|javascript|text/i.test(mime)) {
+        if (reqId && url && urlMatcher.test(url) && /json|javascript|text/i.test(mime)) {
           pendingRequests.set(reqId, { url, status: resp?.status || 200, mimeType: mime });
         }
       } else if (method === 'Network.loadingFinished') {
         const reqId = String(p.requestId || '');
         const meta = pendingRequests.get(reqId);
         if (!meta) return;
+        pendingRequests.delete(reqId);
         done = true;
-        clearTimeout(timer);
         try {
           const bodyRes = (await cdpSession.sendCommand(target, 'Network.getResponseBody', { requestId: reqId })) as {
             body?: string;
@@ -4209,20 +4489,24 @@ async function captureApi(payload: Record<string, unknown>): Promise<unknown> {
           let body: unknown = rawBody;
           if (!bodyRes?.base64Encoded && typeof rawBody === 'string') {
             try {
-              body = JSON.parse(rawBody);
+              body = rawBody.length > 16000 ? rawBody.slice(0, 16000) : JSON.parse(rawBody);
             } catch {
               body = rawBody.slice(0, 16000);
             }
           }
-          cleanup();
-          resolve({ matched: true, url: meta.url, status: meta.status, mimeType: meta.mimeType, body });
+          settle({ matched: true, url: meta.url, status: meta.status, mimeType: meta.mimeType, body });
         } catch (err) {
-          cleanup();
-          resolve({ matched: false, error: err instanceof Error ? err.message : String(err) });
+          settle({ matched: false, error: err instanceof Error ? err.message : String(err) });
         }
       }
     };
 
     chrome.debugger.onEvent.addListener(onNetEvent);
+    timer = setTimeout(() => {
+      settle({ matched: false, timedOut: true, urlPattern });
+    }, timeoutMs);
+    cdpSession.sendCommand(target, 'Network.enable', {}).catch((err) => {
+      settle({ matched: false, error: err instanceof Error ? err.message : String(err) });
+    });
   });
 }

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,11 +25,39 @@ export function isAllowedBrowserProcess(name: string): boolean {
   return ALLOWED_BROWSER_PROCESSES.has(name.toLowerCase().replace(/\.exe$/i, ''));
 }
 
+function defaultDownloadsDir(): string {
+  return path.join(os.homedir(), 'Downloads');
+}
+
+function isSafeSaveFolder(folder: string): boolean {
+  const resolved = path.resolve(folder);
+  const lower = resolved.toLowerCase();
+  const segments = lower.split(/[\\/]+/).filter(Boolean);
+  // Explicitly allow any path under a Downloads segment (preserves portable/user-chosen downloads roots).
+  if (segments.includes('downloads')) return true;
+  const knownRoots = [
+    defaultDownloadsDir(),
+    path.join(os.homedir(), 'Desktop'),
+    path.join(os.homedir(), 'Documents'),
+    os.tmpdir(),
+  ].map((p) => path.resolve(p).toLowerCase());
+  return knownRoots.some((root) => lower === root || lower.startsWith(root + path.sep));
+}
+
 export function buildSaveAsTargetPath(folder?: string, filename?: string): string | undefined {
-  const cleanName = filename ? path.basename(filename).replace(/[<>:"/\\|?*]/g, '_') : '';
-  if (folder && cleanName) return path.join(path.resolve(folder), cleanName);
-  if (cleanName) return cleanName;
-  return undefined;
+  const cleanName = filename
+    ? path
+        .basename(filename)
+        .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_')
+        .replace(/[. ]+$/g, '')
+        .slice(0, 180)
+    : '';
+  if (!cleanName || cleanName === '.' || cleanName === '..') return undefined;
+  if (folder) {
+    const safeFolder = isSafeSaveFolder(folder) ? path.resolve(folder) : defaultDownloadsDir();
+    return path.join(safeFolder, cleanName);
+  }
+  return cleanName;
 }
 
 function tryPythonAutoSave(targetPath: string | undefined, timeoutMs: number): Promise<SaveDialogResult | null> {
@@ -91,6 +120,7 @@ while ((Get-Date) -lt $deadline) {
       if (-not $proc -or ($allowed -notcontains $proc.ProcessName.ToLower())) { continue }
 
       $title = $dlg.Current.Name
+      if ($title -notmatch '(?i)^save\\b') { continue }
       $targetVal = '${escapedTarget}'
       if ($targetVal -ne '') {
         $editCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)

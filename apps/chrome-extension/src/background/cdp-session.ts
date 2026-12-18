@@ -13,6 +13,37 @@ export interface CdpAdapter {
 
 const DEFAULT_IDLE_MS = 60_000;
 
+const RETRYABLE_CDP_METHODS = new Set([
+  'DOM.getDocument',
+  'DOM.describeNode',
+  'DOM.getBoxModel',
+  'DOM.getContentQuads',
+  'DOM.querySelector',
+  'DOM.querySelectorAll',
+  'Accessibility.getFullAXTree',
+  'Page.getLayoutMetrics',
+  'Page.getNavigationHistory',
+  'Page.getFrameTree',
+  'Page.printToPDF',
+  'Network.getResponseBody',
+  'Runtime.enable',
+  'Runtime.disable',
+  'Page.enable',
+  'Page.disable',
+  'DOM.enable',
+  'DOM.disable',
+  'Accessibility.enable',
+  'Accessibility.disable',
+  'Network.enable',
+  'Network.disable',
+  'Log.enable',
+  'Log.disable',
+]);
+
+function isRetryableCdpMethod(method: string): boolean {
+  return RETRYABLE_CDP_METHODS.has(method) || /^(DOM|Page|Accessibility|Network)\.get/.test(method);
+}
+
 function createChromeAdapter(): CdpAdapter {
   return {
     attach: (tabId, version) => chrome.debugger.attach({ tabId }, version),
@@ -89,17 +120,35 @@ export class CdpSessionManager {
       return;
     }
 
-    const attachWithTimeout = (id: number) => {
-      let timerId: ReturnType<typeof setTimeout> | null = null;
-      return Promise.race([
-        this.adapter.attach(id, '1.3'),
-        new Promise<void>((_, reject) => {
-          timerId = setTimeout(() => reject(new Error(`CDP attach timed out after 2000ms (tab=${id})`)), 2000);
-        }),
-      ]).finally(() => {
-        if (timerId !== null) clearTimeout(timerId);
+    const attachWithTimeout = (id: number) =>
+      new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const timerId = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          reject(new Error(`CDP attach timed out after 2000ms (tab=${id})`));
+        }, 2000);
+        this.adapter.attach(id, '1.3').then(
+          () => {
+            if (settled) {
+              // Late orphan attach after timeout: clean up only if no live session is attached.
+              if (!this.attached.has(id)) {
+                void this.adapter.detach(id).catch(() => {});
+              }
+              return;
+            }
+            settled = true;
+            clearTimeout(timerId);
+            resolve();
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timerId);
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        );
       });
-    };
 
     const promise = (async () => {
       try {
@@ -138,6 +187,8 @@ export class CdpSessionManager {
       const msg = err instanceof Error ? err.message : String(err);
       if (/not attached|Detached|Target closed/i.test(msg)) {
         this.clearState(tabId);
+        // Only read-only/idempotent CDP methods are safe to replay; never replay clicks/typing after a detach.
+        if (!isRetryableCdpMethod(method)) throw err;
         await this.ensureAttached(tabId);
         const retryRes = await this.adapter.sendCommand(tabId, method, params);
         this.touchIdleTimer(tabId);

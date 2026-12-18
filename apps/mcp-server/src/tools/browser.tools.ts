@@ -27,6 +27,9 @@ const BrowserObserveSchema = z.object({
 const BrowserSnapshotSchema = z.object({
   tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
   includeHtml: z.boolean().optional().describe('Include raw HTML in the snapshot.'),
+  includeHidden: z.boolean().optional().describe('Include visually hidden elements. Default: false.'),
+  compact: z.boolean().optional().describe('Compact output mode. Default: true.'),
+  maxElements: z.number().int().min(10).max(250).optional().describe('Maximum elements to include (10-250, default 150).'),
 });
 
 const BrowserScreenshotSchema = z.object({
@@ -57,6 +60,32 @@ const BrowserGetPageInfoSchema = z.object({
 
 const BrowserBridgeHealthSchema = z.object({
   includeTabsSummary: z.boolean().optional().describe('Include compact list of all open tabs.'),
+});
+
+const BrowserAxtreeSchema = z.object({
+  maxNodes: z.number().int().min(10).max(300).optional().describe('Max semantic nodes (10-300). Default: 120.'),
+  depth: z.number().int().min(2).max(12).optional().describe('Max AXTree depth (2-12). Default: 6.'),
+  tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
+});
+
+const BrowserWebmcpDiscoverSchema = z.object({
+  tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
+});
+
+const BrowserWebmcpCallSchema = z.object({
+  toolName: z.string().min(1).describe('WebMCP tool name to invoke.'),
+  args: z.record(z.string(), z.unknown()).optional().describe('Arguments object for the WebMCP tool.'),
+  tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
+});
+
+const BrowserExtractStructuredSchema = z.object({
+  tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
+});
+
+const BrowserCaptureApiSchema = z.object({
+  urlPattern: z.string().min(1).describe('Substring of the target API URL to capture.'),
+  timeoutMs: z.number().int().min(500).max(30000).optional().describe('Max wait time in ms (500-30000). Default: 8000.'),
+  tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
 });
 
 // ─── Tool definitions ────────────────────────────────────────────────────────
@@ -93,6 +122,9 @@ export const BROWSER_TOOLS = [
       properties: {
         tabId: { type: 'number', description: 'Target tab ID. Defaults to active tab.' },
         includeHtml: { type: 'boolean', description: 'Include raw HTML in the response.' },
+        includeHidden: { type: 'boolean', description: 'Include visually hidden elements. Default: false.' },
+        compact: { type: 'boolean', description: 'Compact output mode. Default: true.' },
+        maxElements: { type: 'number', description: 'Maximum elements to include (10-250, default 150).' },
       },
       required: [],
     },
@@ -108,6 +140,7 @@ export const BROWSER_TOOLS = [
         format: { type: 'string', enum: ['png', 'jpeg'], description: 'Image format. Default: png.' },
         quality: { type: 'number', description: 'JPEG quality 1-100. Ignored for PNG.' },
         path: { type: 'string', description: 'Optional file path to save the screenshot on disk.' },
+        inline: { type: 'boolean', description: 'Include inline base64 image block even when path is set. Default: false when path is set.' },
       },
       required: [],
     },
@@ -247,9 +280,9 @@ export async function handleBrowserTool(name: string, args: unknown, bridge: Bri
     }
 
     case 'browser_bridge_health': {
-      BrowserBridgeHealthSchema.parse(args ?? {});
+      const params = BrowserBridgeHealthSchema.parse(args ?? {});
       const start = Date.now();
-      const status = (await bridge.sendCommand('BROWSER_BRIDGE_HEALTH', {})) as Record<string, unknown>;
+      const status = (await bridge.sendCommand('BROWSER_BRIDGE_HEALTH', params)) as Record<string, unknown>;
       const latency = Date.now() - start;
       const tabCount = Number(status?.tabCount ?? 0);
       const activeTab = (status?.activeTab as Record<string, unknown>) || {};
@@ -346,28 +379,28 @@ export async function handleBrowserTool(name: string, args: unknown, bridge: Bri
     }
 
     case 'browser_axtree': {
-      const p = (args ?? {}) as Record<string, unknown>;
-      return ok(await bridge.sendCommand('AXTREE', p));
+      const params = BrowserAxtreeSchema.parse(args ?? {});
+      return ok(await bridge.sendCommand('AXTREE', params));
     }
 
     case 'browser_webmcp_discover': {
-      const p = (args ?? {}) as Record<string, unknown>;
-      return ok(await bridge.sendCommand('WEBMCP_DISCOVER', p));
+      const params = BrowserWebmcpDiscoverSchema.parse(args ?? {});
+      return ok(await bridge.sendCommand('WEBMCP_DISCOVER', params));
     }
 
     case 'browser_webmcp_call': {
-      const p = (args ?? {}) as Record<string, unknown>;
-      return ok(await bridge.sendCommand('WEBMCP_CALL', p));
+      const params = BrowserWebmcpCallSchema.parse(args ?? {});
+      return ok(await bridge.sendCommand('WEBMCP_CALL', params));
     }
 
     case 'browser_extract_structured': {
-      const p = (args ?? {}) as Record<string, unknown>;
-      return ok(await bridge.sendCommand('EXTRACT_STRUCTURED', p));
+      const params = BrowserExtractStructuredSchema.parse(args ?? {});
+      return ok(await bridge.sendCommand('EXTRACT_STRUCTURED', params));
     }
 
     case 'browser_capture_api': {
-      const p = (args ?? {}) as Record<string, unknown>;
-      return ok(await bridge.sendCommand('CAPTURE_API', p));
+      const params = BrowserCaptureApiSchema.parse(args ?? {});
+      return ok(await bridge.sendCommand('CAPTURE_API', params));
     }
 
     default:

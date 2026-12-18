@@ -85,7 +85,7 @@ node scripts/version.mjs bump patch
 
 - **Primary Transport:** Native Messaging (`com.drishti.bridge`) + Named Pipe (`\\.\pipe\drishti-bridge`)
 - **Fallback WebSocket URL:** `ws://127.0.0.1:7483` (uses `.drishti-token` when WS fallback is active)
-- **Total Registered Tools:** 51 MCP Tools (`DRISHTI_LAZY_TOOLS=1` exposes 18 core tools + `browser_tools`)
+- **Total Registered Tools:** 68 MCP Tools (`DRISHTI_LAZY_TOOLS=1` exposes 18 core tools + `browser_tools`)
 
 ---
 

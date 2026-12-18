@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import { v4 as uuidv4 } from 'uuid';
+import { ALLOWED_ACTIONS } from './command-router.js';
 import { validateAuthToken } from './auth.js';
 import { logger } from './logger.js';
 import { confirmBrowserSaveDialog, type SaveDialogOptions } from './os-dialog.js';
@@ -171,6 +172,14 @@ export class BridgeServer extends EventEmitter {
     await this.handleExtensionMessage(this.extensionSink, msg);
   }
 
+  /** Fail all in-flight controller commands waiting on the extension. */
+  private failForwardedCommands(reason: string): void {
+    for (const [cmdId, clientSink] of this.forwardMap) {
+      clientSink.send({ id: cmdId, success: false, error: reason });
+      this.forwardMap.delete(cmdId);
+    }
+  }
+
   /** Clean up when Native Messaging extension disconnects. */
   detachNativeExtension(transport: NativeHostTransport): void {
     if (this.extensionSink === transport) {
@@ -180,12 +189,8 @@ export class BridgeServer extends EventEmitter {
         pending.reject(new Error('Extension disconnected'));
         this.pending.delete(id);
       }
-      if (this.pipeServer) {
-        try {
-          this.pipeServer.close();
-        } catch {}
-        this.pipeServer = null;
-      }
+      this.failForwardedCommands('Extension disconnected');
+      // Keep pipeServer/controllers alive so MCP clients can reconnect when the extension returns.
       this.emit('extension:disconnected');
     }
   }
@@ -269,10 +274,25 @@ export class BridgeServer extends EventEmitter {
         }
         const server = net.createServer((sock) => {
           const sink = this.wrapPipe(sock);
-          this.controllers.add(sink);
-          logger.info(`MCP Client connected via Named Pipe (${pipePath})`);
+          logger.info(`MCP Client connected via Named Pipe (${pipePath}) — awaiting auth`);
 
+          let authenticated = false;
           let buf = '';
+          let cleaned = false;
+          const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
+            this.controllers.delete(sink);
+            for (const [cmdId, mapped] of this.forwardMap.entries()) {
+              if (mapped === sink) {
+                this.forwardMap.delete(cmdId);
+                sink.send({ id: cmdId, success: false, error: 'Controller disconnected' });
+              }
+            }
+          };
+          sock.on('close', cleanup);
+          sock.on('error', cleanup);
+
           sock.on('data', (chunk) => {
             buf += chunk.toString('utf8');
             let nl: number;
@@ -280,27 +300,40 @@ export class BridgeServer extends EventEmitter {
               const line = buf.slice(0, nl).trim();
               buf = buf.slice(nl + 1);
               if (!line) continue;
+              let msg: BridgeMessage;
               try {
-                const msg = JSON.parse(line) as BridgeMessage;
-                if (msg.type === 'ping') {
-                  sink.send({ type: 'pong', timestamp: Date.now() });
-                  continue;
-                }
-                void this.handleControllerMessage(sink, msg);
+                msg = JSON.parse(line) as BridgeMessage;
               } catch {
                 logger.warn('Received invalid JSON over Named Pipe');
+                continue;
               }
+              if (!authenticated) {
+                if (
+                  msg.type !== 'auth' ||
+                  typeof msg.token !== 'string' ||
+                  !validateAuthToken(msg.token, this.authToken)
+                ) {
+                  logger.warn('Named Pipe client failed authentication');
+                  sink.send({ type: 'auth_fail', reason: 'invalid token' });
+                  try { sock.destroy(); } catch {}
+                  return;
+                }
+                authenticated = true;
+                this.controllers.add(sink);
+                sink.send({ type: 'auth:ok' });
+                logger.info(`MCP Client authenticated via Named Pipe (${pipePath})`);
+                continue;
+              }
+              if (msg.type === 'ping') {
+                sink.send({ type: 'pong', timestamp: Date.now() });
+                continue;
+              }
+              void this.handleControllerMessage(sink, msg).catch((err) => {
+                logger.error(`Named Pipe controller error: ${err instanceof Error ? err.message : String(err)}`);
+                if (msg.id) sink.send({ id: msg.id, success: false, error: 'Bridge controller error' });
+              });
             }
           });
-
-          const cleanup = () => {
-            this.controllers.delete(sink);
-            for (const [cmdId, mapped] of this.forwardMap.entries()) {
-              if (mapped === sink) this.forwardMap.delete(cmdId);
-            }
-          };
-          sock.on('close', cleanup);
-          sock.on('error', cleanup);
         });
 
         server.once('error', (err: NodeJS.ErrnoException) => {
@@ -336,31 +369,48 @@ export class BridgeServer extends EventEmitter {
         pending.reject(new Error('Bridge shutting down'));
         this.pending.delete(id);
       }
+      this.failForwardedCommands('Bridge shutting down');
 
-      this.extensionSink?.close();
-      for (const ctrl of this.controllers) {
-        ctrl.close();
-      }
+      const extensionSink = this.extensionSink;
+      this.extensionSink = null;
+      const pipeServer = this.pipeServer;
+      this.pipeServer = null;
+      const wss = this.wss;
+      this.wss = null;
+      const controllers = Array.from(this.controllers);
       this.controllers.clear();
+
+      try { extensionSink?.close(); } catch {}
+      for (const ctrl of controllers) {
+        try { ctrl.close(); } catch {}
+      }
 
       const closePipe = () =>
         new Promise<void>((resPipe) => {
-          if (!this.pipeServer) return resPipe();
-          this.pipeServer.close(() => {
-            if (this.pipePath && process.platform !== 'win32' && fs.existsSync(this.pipePath)) {
-              try { fs.unlinkSync(this.pipePath); } catch {}
-            }
+          if (!pipeServer) return resPipe();
+          try {
+            pipeServer.close(() => {
+              if (this.pipePath && process.platform !== 'win32' && fs.existsSync(this.pipePath)) {
+                try { fs.unlinkSync(this.pipePath); } catch {}
+              }
+              resPipe();
+            });
+          } catch {
             resPipe();
-          });
+          }
         });
 
       const closeWs = () =>
         new Promise<void>((resWs) => {
-          if (!this.wss) return resWs();
-          this.wss.close(() => {
-            logger.info('WebSocket server closed.');
+          if (!wss) return resWs();
+          try {
+            wss.close(() => {
+              logger.info('WebSocket server closed.');
+              resWs();
+            });
+          } catch {
             resWs();
-          });
+          }
         });
 
       void Promise.all([closePipe(), closeWs()]).then(() => resolve());
@@ -434,14 +484,34 @@ export class BridgeServer extends EventEmitter {
         sink.send({ id: msg.id, success: false, error: `Mission not found: ${p.missionId}` });
         return;
       }
-      if (p.status) target.status = p.status;
-      if (p.summary) target.summary = String(p.summary);
+      if (p.status !== undefined) {
+        const allowedStatuses = new Set(['queued', 'running', 'completed', 'failed']);
+        const nextStatus = String(p.status);
+        if (!allowedStatuses.has(nextStatus)) {
+          sink.send({
+            id: msg.id,
+            success: false,
+            error: `Invalid mission status "${nextStatus}". Expected queued, running, completed, or failed.`,
+          });
+          return;
+        }
+        target.status = nextStatus as MissionRecord['status'];
+      }
+      if (p.summary) target.summary = String(p.summary).slice(0, 2000);
       this.extensionSink?.send({ type: 'mission_update', mission: target });
       sink.send({ id: msg.id, success: true, result: target });
       return;
     }
 
     if (msg.id && msg.action) {
+      if (!ALLOWED_ACTIONS.has(msg.action)) {
+        sink.send({
+          id: msg.id,
+          success: false,
+          error: `Action "${msg.action}" is not allowed by the bridge controller policy.`,
+        });
+        return;
+      }
       if (!this.extensionSink || !this.extensionSink.isOpen()) {
         await new Promise((r) => setTimeout(r, 500));
       }
@@ -460,13 +530,18 @@ export class BridgeServer extends EventEmitter {
   private async handleExtensionMessage(sink: TransportSink, msg: BridgeMessage): Promise<void> {
     if (msg.type === 'dispatch_mission' && msg.id) {
       const p = (msg.payload || {}) as Record<string, any>;
+      const missionPrompt = String(p.prompt || '').trim().slice(0, 4000);
+      if (!missionPrompt) {
+        sink.send({ type: 'response', id: msg.id, error: 'Mission prompt is required' });
+        return;
+      }
       const record: MissionRecord = {
         id: 'mission-' + Date.now().toString(36),
-        prompt: String(p.prompt || ''),
-        mode: String(p.mode || 'auto'),
+        prompt: missionPrompt,
+        mode: ['auto', 'manual', 'assisted'].includes(String(p.mode)) ? String(p.mode) : 'auto',
         tabId: typeof p.tabId === 'number' ? p.tabId : undefined,
-        url: p.url ? String(p.url) : undefined,
-        title: p.title ? String(p.title) : undefined,
+        url: p.url ? String(p.url).slice(0, 500) : undefined,
+        title: p.title ? String(p.title).slice(0, 300) : undefined,
         status: 'queued',
         dispatchedTo: 'mcp-queue',
         createdAt: new Date().toISOString(),
@@ -496,6 +571,7 @@ export class BridgeServer extends EventEmitter {
               tags: ['drishti-mission'],
               prompt: [{ text: agPrompt }],
             }),
+            signal: AbortSignal.timeout(5000),
           });
           if (resp.ok) {
             const data = (await resp.json().catch(() => ({}))) as any;
@@ -661,6 +737,7 @@ export class BridgeServer extends EventEmitter {
           pending.reject(new Error('Extension disconnected'));
           this.pending.delete(id);
         }
+        this.failForwardedCommands('Extension disconnected');
         this.emit('extension:disconnected');
       } else {
         logger.debug(`Connection from ${remoteAddr} closed (code=${code})`);

@@ -28,7 +28,7 @@ describe('setup-agent.mjs multi-client MCP & skill registration', () => {
     });
 
     expect(result.configured).toHaveLength(6);
-    expect(result.tokenPreview).toBe('****aaaa');
+    expect(result.tokenPreview).toBe('****');
 
     const geminiCfg = JSON.parse(fs.readFileSync(path.join(tmpHome, '.gemini', 'settings.json'), 'utf8'));
     expect(geminiCfg.mcpServers['drishti-browser-ai'].env.BRIDGE_AUTH_TOKEN).toBe(token);

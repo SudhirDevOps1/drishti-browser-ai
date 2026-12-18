@@ -28,22 +28,32 @@ function isPredictableToken(token) {
   return false;
 }
 
+function writePrivateFile(filePath, content) {
+  fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {}
+}
+
 function ensureToken(explicitToken, dryRun) {
   const tokenFile = path.join(repoRoot, '.drishti-token');
   if (explicitToken && /^[a-f0-9]{64}$/i.test(explicitToken)) {
-    if (!dryRun) fs.writeFileSync(tokenFile, explicitToken, 'utf8');
+    if (!dryRun) writePrivateFile(tokenFile, explicitToken);
     return explicitToken;
   }
   if (fs.existsSync(tokenFile)) {
     const existing = fs.readFileSync(tokenFile, 'utf8').trim();
     if (isPredictableToken(existing)) {
-      console.error('❌ ERROR: .drishti-token contains a predictable placeholder token (e.g. repeated chars). Delete .drishti-token or regenerate a random 64-hex token.');
+      console.error('ERROR: .drishti-token contains a predictable placeholder token (e.g. repeated chars). Delete .drishti-token or regenerate a random 64-hex token.');
       process.exit(1);
+    }
+    if (!dryRun) {
+      try { fs.chmodSync(tokenFile, 0o600); } catch {}
     }
     return existing;
   }
   const fresh = crypto.randomBytes(32).toString('hex');
-  if (!dryRun) fs.writeFileSync(tokenFile, fresh, 'utf8');
+  if (!dryRun) writePrivateFile(tokenFile, fresh);
   return fresh;
 }
 
@@ -250,7 +260,7 @@ export function runSetup(options = {}) {
     mcpEntry,
     wsUrl,
     token,
-    tokenPreview: `****${token.slice(-4)}`,
+    tokenPreview: '****',
     tokenFile: path.join(repoRoot, '.drishti-token'),
     configured,
   };

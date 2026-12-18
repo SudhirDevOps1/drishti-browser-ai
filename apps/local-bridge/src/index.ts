@@ -42,7 +42,7 @@ logger.info(`Starting Drishti Browser AI Bridge v${VERSION}${IS_NATIVE_HOST ? ' 
 logger.info(`Named Pipe: ${getDefaultPipePath()}`);
 logger.info(`WebSocket port: ${PORT}${IS_NATIVE_HOST ? ' (optional fallback)' : ''}`);
 if (!IS_NATIVE_HOST) {
-  logger.info(`Auth token: ****${AUTH_TOKEN.slice(-4)} (configured)`);
+  logger.info(`Auth token ${process.env.BRIDGE_AUTH_TOKEN || readLocalToken() ? 'configured' : 'generated'} (secret not logged)`);
 }
 
 const bridge = new BridgeServer({

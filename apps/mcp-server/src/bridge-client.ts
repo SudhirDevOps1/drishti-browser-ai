@@ -70,60 +70,78 @@ export class BridgeClient {
     return this.url === 'ws://127.0.0.1:7483' || this.url === 'ws://localhost:7483';
   }
 
-  private tryConnectPipe(timeoutMs = 200): Promise<boolean> {
+  private tryConnectPipe(timeoutMs = 800): Promise<boolean> {
     const pipePath = resolveDefaultPipePath();
     return new Promise((resolve) => {
       let settled = false;
+      let authed = false;
+      let buf = '';
       const sock = net.connect(pipePath);
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try { sock.destroy(); } catch {}
-          resolve(false);
-        }
-      }, timeoutMs);
+      const timer = setTimeout(() => finish(false), timeoutMs);
 
-      sock.once('connect', () => {
+      function finish(ok: boolean): void {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        this.pipeSocket = sock;
-        this.transportMode = 'pipe';
-        this.connected = true;
-        this.reconnectAttempts = 0;
+        if (!ok) {
+          try { sock.destroy(); } catch {}
+        }
+        resolve(ok);
+      }
 
-        let buf = '';
-        sock.on('data', (chunk) => {
-          buf += chunk.toString('utf8');
-          let nl: number;
-          while ((nl = buf.indexOf('\n')) >= 0) {
-            const line = buf.slice(0, nl).trim();
-            buf = buf.slice(nl + 1);
-            if (line) this.handleRawJson(line);
-          }
-        });
-
-        const onDown = () => {
-          if (this.pipeSocket === sock) {
-            this.pipeSocket = null;
-            this.transportMode = null;
-            this.handleClose();
-          }
-        };
-        sock.once('close', onDown);
-        sock.on('error', () => {
-          // handled by close
-        });
-        resolve(true);
+      sock.once('connect', () => {
+        try {
+          sock.write(JSON.stringify({ type: 'auth', token: this.authToken, client: 'mcp' }) + '\n');
+        } catch {
+          finish(false);
+        }
       });
 
-      sock.once('error', () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          try { sock.destroy(); } catch {}
-          resolve(false);
+      sock.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let nl: number;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          if (!authed) {
+            let parsed: Record<string, unknown>;
+            try {
+              parsed = JSON.parse(line) as Record<string, unknown>;
+            } catch {
+              continue;
+            }
+            const type = String(parsed?.type || '');
+            if (type === 'auth_fail' || type === 'auth:fail') {
+              finish(false);
+              return;
+            }
+            if (type === 'auth_ok' || type === 'auth:ok' || type === 'auth_ack') {
+              authed = true;
+              this.pipeSocket = sock;
+              this.transportMode = 'pipe';
+              this.connected = true;
+              this.reconnectAttempts = 0;
+              const onDown = () => {
+                if (this.pipeSocket === sock) {
+                  this.pipeSocket = null;
+                  this.transportMode = null;
+                  this.handleClose();
+                }
+              };
+              sock.once('close', onDown);
+              finish(true);
+              continue;
+            }
+            continue;
+          }
+          this.handleRawJson(line);
         }
+      });
+
+      sock.once('error', () => finish(false));
+      sock.once('close', () => {
+        if (!authed) finish(false);
       });
     });
   }
@@ -161,108 +179,131 @@ export class BridgeClient {
       this.reconnectTimer = null;
     }
 
-    this.connectPromise = new Promise<void>(async (resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (!settled) {
-          settled = true;
-          this.connectPromise = null;
-          resolve();
-        }
-      };
-
+    const promise = (async () => {
       if (this.shouldTryPipeFirst()) {
-        const pipeOk = await this.tryConnectPipe(200);
-        if (pipeOk) {
-          finish();
-          return;
-        }
+        const pipeOk = await this.tryConnectPipe(800);
+        if (pipeOk) return;
       }
+      if (this.destroyed) return;
 
-      const ws = new WebSocket(this.url);
-      this.ws = ws;
-      this.transportMode = 'ws';
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        let authed = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let ws: WebSocket;
+        const finish = (scheduleRetry: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (scheduleRetry) this.scheduleReconnect();
+          resolve();
+        };
 
-      const onOpen = () => {
-        const authMsg = JSON.stringify({ type: 'auth', token: this.authToken, client: 'mcp' });
-        ws.send(authMsg);
-      };
-
-      const attachPersistentHandlers = () => {
-        ws.removeListener('open', onOpen);
-        ws.removeListener('message', onAuthMessage);
-        ws.on('message', this.handleMessage.bind(this));
-        ws.on('close', this.handleClose.bind(this));
-        ws.on('error', (err) => {
-          console.error('[BridgeClient] socket error:', err.message);
-        });
-      };
-
-      const onAuthMessage = (data: WebSocket.RawData) => {
-        let parsed: unknown;
         try {
-          parsed = JSON.parse(data.toString());
-        } catch {
+          ws = new WebSocket(this.url);
+        } catch (err) {
+          console.error('[BridgeClient] connection error:', err instanceof Error ? err.message : String(err));
+          finish(true);
           return;
         }
 
-        const msg = parsed as Record<string, unknown>;
-        if (msg['type'] === 'auth_fail' || msg['type'] === 'auth:fail') {
-          console.error('[BridgeClient] authentication failed');
+        this.ws = ws;
+        this.transportMode = 'ws';
+
+        const onOpen = () => {
+          try {
+            ws.send(JSON.stringify({ type: 'auth', token: this.authToken, client: 'mcp' }));
+          } catch {
+            try { ws.close(); } catch {}
+          }
+        };
+
+        const onAuthMessage = (data: WebSocket.RawData) => {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(data.toString());
+          } catch {
+            return;
+          }
+          const msg = parsed as Record<string, unknown>;
+          if (msg['type'] === 'auth_fail' || msg['type'] === 'auth:fail') {
+            console.error('[BridgeClient] authentication failed');
+            this.connected = false;
+            try { ws.close(); } catch {}
+            finish(false);
+            return;
+          }
+          if (msg['type'] === 'auth_ok' || msg['type'] === 'auth:ok' || msg['type'] === 'auth_ack') {
+            authed = true;
+            this.connected = true;
+            this.reconnectAttempts = 0;
+            ws.removeListener('message', onAuthMessage);
+            ws.removeListener('open', onOpen);
+            ws.on('message', this.handleMessage.bind(this));
+            ws.once('close', () => {
+              if (this.ws === ws) {
+                this.ws = null;
+                this.transportMode = null;
+                this.handleClose();
+              }
+            });
+            ws.on('error', (err) => {
+              console.error('[BridgeClient] socket error:', err.message);
+            });
+            finish(false);
+          }
+        };
+
+        timer = setTimeout(() => {
+          if (settled) return;
           this.connected = false;
-          try { ws.close(); } catch {}
-          finish();
-          return;
-        }
+          try { ws.terminate(); } catch {}
+          if (this.ws === ws) {
+            this.ws = null;
+            this.transportMode = null;
+          }
+          finish(true);
+        }, 3_000);
 
-        if (msg['type'] === 'auth_ok' || msg['type'] === 'auth:ok' || msg['type'] === 'auth_ack') {
-          this.connected = true;
-          this.reconnectAttempts = 0;
-          attachPersistentHandlers();
-          finish();
-          return;
-        }
-
-        if (!this.connected) {
-          this.connected = true;
-          this.reconnectAttempts = 0;
-          attachPersistentHandlers();
-          this.handleMessage(data);
-          finish();
-        }
-      };
-
-      const fallbackTimer = setTimeout(() => {
-        if (!this.connected) {
-          attachPersistentHandlers();
-          this.scheduleReconnect();
-          finish();
-        }
-      }, 2_000);
-
-      ws.once('open', () => {
-        clearTimeout(fallbackTimer);
-        onOpen();
+        ws.once('open', onOpen);
+        ws.on('message', onAuthMessage);
+        ws.once('close', (code, reason) => {
+          if (!settled) {
+            this.connected = false;
+            if (this.ws === ws) {
+              this.ws = null;
+              this.transportMode = null;
+            }
+            if (!authed) {
+              console.error(`[BridgeClient] auth closed: ${code} ${reason?.toString() || ''}`);
+            }
+            finish(!authed);
+          }
+        });
+        ws.once('error', (err) => {
+          console.error('[BridgeClient] connection error:', err.message);
+          if (!authed) {
+            this.connected = false;
+            if (this.ws === ws) {
+              this.ws = null;
+              this.transportMode = null;
+            }
+            finish(true);
+          }
+        });
       });
+    })();
 
-      ws.on('message', onAuthMessage);
-      ws.once('close', (code, reason) => {
-        clearTimeout(fallbackTimer);
-        this.connected = false;
-        finish();
-        this.scheduleReconnect();
-        console.error(`[BridgeClient] auth closed: ${code} ${reason?.toString() || ''}`);
-      });
-      ws.once('error', (err) => {
-        clearTimeout(fallbackTimer);
-        this.connected = false;
-        console.error('[BridgeClient] connection error:', err.message);
-        this.scheduleReconnect();
-        finish();
-      });
-    });
-
-    return this.connectPromise;
+    this.connectPromise = promise;
+    void promise
+      .finally(() => {
+        if (this.connectPromise === promise) this.connectPromise = null;
+      })
+      .catch(() => {});
+    return promise;
   }
 
   private scheduleReconnect(): void {
@@ -361,8 +402,9 @@ export class BridgeClient {
       return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // If socket dropped mid-flight, attempt 1 reconnect + retry
-      if (!this.destroyed && msg.includes('WebSocket closed')) {
+      // Retry only when the command provably never left this process (pre-dispatch).
+      // Never auto-retry after a socket drop mid-flight: non-idempotent actions (click/type) may already have executed.
+      if (!this.destroyed && (err as { preDispatch?: boolean })?.preDispatch) {
         await this.connect();
         if (this.isConnected()) {
           const retryResult = await this.dispatchOnce(action, payload);
@@ -379,7 +421,11 @@ export class BridgeClient {
     const timeoutMs = resolveCommandTimeoutMs();
     return new Promise((resolve, reject) => {
       if (!this.isConnected()) {
-        reject(new Error(`BridgeClient: not connected to bridge at ${this.url}`));
+        const notConnected = new Error(`BridgeClient: not connected to bridge at ${this.url}`) as Error & {
+          preDispatch?: boolean;
+        };
+        notConnected.preDispatch = true;
+        reject(notConnected);
         return;
       }
 

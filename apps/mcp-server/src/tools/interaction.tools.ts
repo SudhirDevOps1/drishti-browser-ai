@@ -11,6 +11,7 @@ function ok(result: unknown): ToolResponse {
 const ClickSchema = z.object({
   selector: z.string().optional().describe('CSS selector of the element to click.'),
   ref: z.string().optional().describe('Semantic @eN ref from browser_snapshot (auto-heals across viewport resizes).'),
+  backendNodeId: z.number().int().optional().describe('CDP backendNodeId from browser_axtree.'),
   x: z.number().optional().describe('X coordinate to click (used when no selector/ref provided).'),
   y: z.number().optional().describe('Y coordinate to click (used when no selector/ref provided).'),
   tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
@@ -23,6 +24,7 @@ const ClickSchema = z.object({
 const DoubleClickSchema = z.object({
   selector: z.string().optional().describe('CSS selector of the element to double-click.'),
   ref: z.string().optional().describe('Semantic @eN ref from browser_snapshot.'),
+  backendNodeId: z.number().int().optional().describe('CDP backendNodeId from browser_axtree.'),
   x: z.number().optional().describe('X coordinate to double-click.'),
   y: z.number().optional().describe('Y coordinate to double-click.'),
   tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
@@ -98,26 +100,34 @@ const SelectSchema = z.object({
 export const INTERACTION_TOOLS = [
   {
     name: 'browser_click',
-    description: 'Click on a page element identified by a CSS selector, or at an (x, y) coordinate.',
+    description:
+      'Click on a page element identified by CSS selector, @eN ref, @axN backendNodeId, or (x, y) coordinates. Returns a compact summary diff by default.',
     inputSchema: {
       type: 'object' as const,
       properties: {
         selector: { type: 'string', description: 'CSS selector of the element to click.' },
+        ref: { type: 'string', description: 'Semantic @eN ref from browser_snapshot.' },
+        backendNodeId: { type: 'number', description: 'CDP backendNodeId from browser_axtree.' },
         x: { type: 'number', description: 'X coordinate.' },
         y: { type: 'number', description: 'Y coordinate.' },
         tabId: { type: 'number', description: 'Target tab ID.' },
         button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Mouse button.' },
+        waitForUrlChange: { type: 'boolean', description: 'Wait for URL change after clicking.' },
+        waitForSelector: { type: 'string', description: 'Selector to wait for after clicking.' },
+        includeDetails: { type: 'boolean', description: 'Include rect/timings metadata.' },
       },
       required: [],
     },
   },
   {
     name: 'browser_double_click',
-    description: 'Double-click on a page element or at an (x, y) coordinate.',
+    description: 'Double-click on a page element (selector/ref/backendNodeId) or at an (x, y) coordinate.',
     inputSchema: {
       type: 'object' as const,
       properties: {
         selector: { type: 'string', description: 'CSS selector of the element to double-click.' },
+        ref: { type: 'string', description: 'Semantic @eN ref from browser_snapshot.' },
+        backendNodeId: { type: 'number', description: 'CDP backendNodeId from browser_axtree.' },
         x: { type: 'number', description: 'X coordinate.' },
         y: { type: 'number', description: 'Y coordinate.' },
         tabId: { type: 'number', description: 'Target tab ID.' },
@@ -127,27 +137,33 @@ export const INTERACTION_TOOLS = [
   },
   {
     name: 'browser_hover',
-    description: 'Move the mouse over the element matching the given CSS selector (triggers hover styles and tooltips).',
+    description: 'Move the mouse over an element matched by CSS selector or @eN ref (triggers hover styles and tooltips).',
     inputSchema: {
       type: 'object' as const,
       properties: {
         selector: { type: 'string', description: 'CSS selector of the element to hover.' },
+        ref: { type: 'string', description: 'Semantic @eN ref from browser_snapshot.' },
         tabId: { type: 'number', description: 'Target tab ID.' },
       },
-      required: ['selector'],
+      required: [],
     },
   },
   {
     name: 'browser_type',
     description:
-      'Type text into the focused or selected input element, simulating real key-by-key input. Optionally clears existing content first.',
+      'Type text into the focused or selected input element (selector or @eN ref), simulating real input. Optionally clears existing content first.',
     inputSchema: {
       type: 'object' as const,
       properties: {
         text: { type: 'string', description: 'Text to type.' },
         selector: { type: 'string', description: 'CSS selector to focus before typing.' },
+        ref: { type: 'string', description: 'Semantic @eN ref from browser_snapshot.' },
         tabId: { type: 'number', description: 'Target tab ID.' },
         clearFirst: { type: 'boolean', description: 'Clear existing content before typing.' },
+        instant: { type: 'boolean', description: 'Insert text immediately without key-by-key delay.' },
+        simulateKeys: { type: 'boolean', description: 'Force key-by-key typing animation.' },
+        pressEnter: { type: 'boolean', description: 'Press Enter after typing.' },
+        includeDetails: { type: 'boolean', description: 'Include rect/timings metadata.' },
       },
       required: ['text'],
     },
@@ -155,15 +171,16 @@ export const INTERACTION_TOOLS = [
   {
     name: 'browser_fill',
     description:
-      'Set the value of a form field directly (without key-by-key simulation). Faster than browser_type. Validates that the field is not a password input.',
+      'Set the value of a form field (selector or @eN ref) directly without key-by-key simulation. Faster than browser_type.',
     inputSchema: {
       type: 'object' as const,
       properties: {
         selector: { type: 'string', description: 'CSS selector of the form field.' },
+        ref: { type: 'string', description: 'Semantic @eN ref from browser_snapshot.' },
         value: { type: 'string', description: 'Value to set.' },
         tabId: { type: 'number', description: 'Target tab ID.' },
       },
-      required: ['selector', 'value'],
+      required: ['value'],
     },
   },
   {
@@ -254,7 +271,7 @@ export async function handleInteractionTool(name: string, args: unknown, bridge:
     }
     case 'browser_double_click': {
       const params = DoubleClickSchema.parse(args ?? {});
-      return ok(await bridge.sendCommand('CLICK', { ...params, count: 2 }));
+      return ok(await bridge.sendCommand('DOUBLE_CLICK', params));
     }
     case 'browser_hover': {
       const params = HoverSchema.parse(args ?? {});

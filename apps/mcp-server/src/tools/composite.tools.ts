@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { BridgeClient } from '../bridge-client.js';
 import { MemoryStore } from '../db/memory-store.js';
+import { sanitizeMemoryValue } from '../db/memory-store.js';
 import { ToolResponse } from './browser.tools.js';
 
 function ok(result: unknown): ToolResponse {
@@ -29,6 +30,7 @@ const StepSchema = z.object({
     'read',
     'grep',
     'scroll_into_view',
+    'scroll',
     'print_pdf',
     'new_tab',
     'use_tab',
@@ -76,6 +78,7 @@ const ACTION_MAP: Record<string, string> = {
   read: 'READ_PAGE',
   grep: 'GREP_PAGE',
   scroll_into_view: 'SCROLL_INTO_VIEW',
+  scroll: 'SCROLL',
   print_pdf: 'PRINT_PDF',
   new_tab: 'NEW_TAB',
   use_tab: 'USE_TAB',
@@ -125,6 +128,7 @@ export const COMPOSITE_TOOLS = [
                   'read',
                   'grep',
                   'scroll_into_view',
+                  'scroll',
                   'print_pdf',
                   'new_tab',
                   'use_tab',
@@ -139,6 +143,7 @@ export const COMPOSITE_TOOLS = [
                 ],
               },
               params: { type: 'object', description: 'Action parameters (url, selector, ref, text, ms, etc.).' },
+              saveAs: { type: 'string', description: 'Optional variable name to capture the step result for {{var}} interpolation in later steps.' },
             },
             required: ['action'],
           },
@@ -165,20 +170,41 @@ export const COMPOSITE_TOOLS = [
   },
 ];
 
+export type DiscoverableTool = { name: string; description: string; category?: string };
+
+const TOOL_CATEGORY_RULES: Array<{ category: string; pattern: RegExp }> = [
+  { category: 'TABS', pattern: /^(browser_list_tabs|browser_new_tab|browser_switch_tab|browser_close_tab|browser_group_tabs|browser_use_tab)$/ },
+  { category: 'NAVIGATION', pattern: /^(browser_navigate|browser_back|browser_forward|browser_reload|browser_wait|browser_wait_for)$/ },
+  { category: 'INTERACTION', pattern: /^(browser_click|browser_double_click|browser_hover|browser_type|browser_fill|browser_press_key|browser_scroll|browser_select|browser_drag|browser_scroll_into_view)$/ },
+  { category: 'CONTENT', pattern: /^(browser_get_text|browser_evaluate|browser_read|browser_grep|browser_get_links|browser_find_element|browser_get_tables|browser_get_forms)$/ },
+  { category: 'DEBUGGING', pattern: /^(browser_console|browser_get_errors|browser_network_inspect|browser_audit|browser_memory|browser_confirm)$/ },
+  { category: 'AUTOMATION', pattern: /^(workflow_|browser_execute_workflow|browser_verify_action|browser_task|browser_task_status|browser_stop_task|browser_batch_compare|browser_get_missions|browser_update_mission|browser_download|browser_wait_download|browser_handle_save_dialog|browser_request_human_help)/ },
+];
+
+function inferToolCategory(name: string): string {
+  for (const rule of TOOL_CATEGORY_RULES) {
+    if (rule.pattern.test(name)) return rule.category;
+  }
+  return 'BROWSER';
+}
+
 export async function handleCompositeTool(
   name: string,
   args: unknown,
   bridge: BridgeClient,
   store?: MemoryStore,
-  allTools?: Array<{ name: string; description: string }>,
+  allTools?: DiscoverableTool[],
 ): Promise<ToolResponse | undefined> {
   if (name === 'browser_tools') {
-    const { query = '' } = DiscoverToolsSchema.parse(args ?? {});
+    const { query = '', category } = DiscoverToolsSchema.parse(args ?? {});
     const q = query.trim().toLowerCase();
+    const cat = (category || '').trim().toLowerCase();
     const list = (allTools ?? [])
+      .map((t) => ({ ...t, category: (t.category || inferToolCategory(t.name)).toUpperCase() }))
       .filter((t) => !q || t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q))
-      .map((t) => ({ name: t.name, description: t.description.slice(0, 140) }));
-    return ok({ count: list.length, tools: list });
+      .filter((t) => !cat || t.category.toLowerCase() === cat || t.category.toLowerCase().includes(cat))
+      .map((t) => ({ name: t.name, category: t.category, description: t.description.slice(0, 140) }));
+    return ok({ count: list.length, category: category ?? null, tools: list });
   }
 
   if (name !== 'browser_run') return undefined;
@@ -298,16 +324,20 @@ export async function handleCompositeTool(
   if (allOk && goal && store) {
     try {
       const domain = prevUrl ? new URL(prevUrl).hostname : '*';
+      const rawSteps = steps.map((s) => ({
+        action: ACTION_MAP[s.action] ?? s.action.toUpperCase(),
+        payload: s.params ?? {},
+        durationMs: 0,
+        timestamp: Date.now(),
+      }));
+      const safeSteps = sanitizeMemoryValue('steps', rawSteps) as typeof rawSteps;
+      const safeQuery = sanitizeMemoryValue('queryPattern', goal) as string;
+      const safeDomain = sanitizeMemoryValue('domain', domain) as string;
       store.saveWorkflow({
-        name: goal.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48),
-        queryPattern: goal,
-        domain,
-        steps: steps.map((s) => ({
-          action: ACTION_MAP[s.action] ?? s.action.toUpperCase(),
-          payload: s.params ?? {},
-          durationMs: 0,
-          timestamp: Date.now(),
-        })),
+        name: safeQuery.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48),
+        queryPattern: safeQuery,
+        domain: safeDomain,
+        steps: safeSteps,
       });
     } catch {
       // non-fatal cache save

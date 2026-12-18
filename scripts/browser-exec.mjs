@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Sudhir Browser AI — Universal Automation CLI Runner
- * Production-grade CLI gateway for Google Antigravity & Multi-Agent systems.
+ * Drishti Browser AI — Universal Automation CLI Runner
+ * Legacy alias entrypoint for Google Antigravity & Multi-Agent systems (prefer drishti-exec.mjs).
  * 
  * Usage:
  *   node browser-exec.mjs status
@@ -17,9 +17,26 @@
 
 import fs from 'fs';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function loadLocalToken() {
+  if (process.env.BRIDGE_AUTH_TOKEN) return process.env.BRIDGE_AUTH_TOKEN;
+  for (const p of [path.resolve(process.cwd(), '.drishti-token'), path.resolve(__dirname, '../.drishti-token')]) {
+    try {
+      if (fs.existsSync(p)) {
+        const val = fs.readFileSync(p, 'utf8').trim();
+        if (val) return val;
+      }
+    } catch {}
+  }
+  return '';
+}
 
 const DEFAULT_PORT = process.env.BRIDGE_WS_PORT || 7483;
-const DEFAULT_TOKEN = process.env.BRIDGE_AUTH_TOKEN || 'YOUR_64_CHARACTER_BRIDGE_TOKEN';
+const DEFAULT_TOKEN = loadLocalToken();
 const WS_URL = process.env.BRIDGE_WS_URL || `ws://127.0.0.1:${DEFAULT_PORT}`;
 
 function executeBridgeCommand(action, payload = {}, timeoutMs = 25000) {
@@ -31,63 +48,65 @@ function executeBridgeCommand(action, payload = {}, timeoutMs = 25000) {
       return reject(new Error(`Could not connect to WebSocket bridge at ${WS_URL}: ${err.message}`));
     }
 
-    const timer = setTimeout(() => {
-      try { ws.close(); } catch {}
-      reject(new Error(`Command ${action} timed out after ${timeoutMs}ms. Is Chrome/Brave running with the extension active?`));
-    }, timeoutMs);
-
+    let settled = false;
     const cleanup = () => {
       clearTimeout(timer);
       try { ws.close(); } catch {}
     };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const succeed = (val) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const timer = setTimeout(() => {
+      fail(new Error(`Command ${action} timed out after ${timeoutMs}ms. Is Chrome/Brave running with the extension active?`));
+    }, timeoutMs);
+
+    const id = randomUUID();
+    let commandSent = false;
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({
-        type: 'auth',
-        token: DEFAULT_TOKEN,
-        client: 'mcp',
-      }));
+      try {
+        ws.send(JSON.stringify({ type: 'auth', token: DEFAULT_TOKEN, client: 'mcp' }));
+      } catch (err) {
+        fail(new Error(`Failed to send auth to bridge: ${err instanceof Error ? err.message : String(err)}`));
+      }
     };
 
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === 'auth:ok' || msg.type === 'auth_ok') {
-          // Dispatched requested command
-          const id = 'cli-' + Date.now().toString(36);
-          
-          const onResponse = (respEvent) => {
-            try {
-              const resp = JSON.parse(respEvent.data);
-              if (resp.id === id) {
-                cleanup();
-                if (resp.success) {
-                  resolve(resp.result);
-                } else {
-                  reject(new Error(resp.error || 'Command failed'));
-                }
-              }
-            } catch (err) {
-              cleanup();
-              reject(err);
-            }
-          };
-
-          ws.addEventListener('message', onResponse);
+        if (!commandSent && msg.type === 'auth:ok') {
+          commandSent = true;
           ws.send(JSON.stringify({ id, action, payload }));
-        } else if (msg.type === 'auth:fail' || msg.type === 'auth_fail') {
-          cleanup();
-          reject(new Error(`Auth failed with bridge. Provided token: ${DEFAULT_TOKEN.slice(0, 8)}...`));
+          return;
+        }
+        if (!commandSent && msg.type === 'auth:fail') {
+          fail(new Error('Auth failed with bridge (check .drishti-token or BRIDGE_AUTH_TOKEN).'));
+          return;
+        }
+        if (commandSent && msg.id === id) {
+          if (msg.success) succeed(msg.result);
+          else fail(new Error(msg.error || 'Command failed'));
         }
       } catch (err) {
-        cleanup();
-        reject(err);
+        fail(err instanceof Error ? err : new Error(String(err)));
       }
     };
 
-    ws.onerror = (err) => {
-      cleanup();
-      reject(new Error(`Bridge connection refused on ${WS_URL}. Ensure local bridge daemon is running ('pnpm bridge:start').`));
+    ws.onerror = () => {
+      fail(new Error(`Bridge connection refused on ${WS_URL}. Ensure local bridge daemon is running ('pnpm bridge:start').`));
+    };
+    ws.onclose = () => {
+      if (!settled) fail(new Error(`Bridge connection closed before '${action}' completed.`));
     };
   });
 }
@@ -98,8 +117,8 @@ async function main() {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-Sudhir Browser AI — Universal Automation CLI Runner
-===================================================
+Drishti Browser AI — Universal Automation CLI Runner (legacy alias, prefer drishti-exec.mjs)
+============================================================================================
 Commands:
   status                     Get browser & bridge health, tab counts, and active/target tab
   tabs                       List all open tabs
@@ -155,8 +174,12 @@ Commands:
       }
 
       case 'scroll': {
-        const direction = args[1] || 'down';
-        const amount = parseInt(args[2] || '300', 10);
+        const direction = String(args[1] || 'down').toLowerCase();
+        if (direction !== 'down' && direction !== 'up') {
+          throw new Error('Usage: browser-exec.mjs scroll <down|up> [amount]');
+        }
+        const parsedAmount = parseInt(args[2] || '300', 10);
+        const amount = Number.isFinite(parsedAmount) ? Math.min(10000, Math.max(1, parsedAmount)) : 300;
         const res = await executeBridgeCommand('SCROLL', { direction, amount });
         console.log(JSON.stringify({ success: true, scrolled: direction, amount, result: res }, null, 2));
         break;
@@ -178,6 +201,7 @@ Commands:
         const res = await executeBridgeCommand('SCREENSHOT', { format: 'png', quality: 90 });
         if (res && res.base64) {
           const defaultPath = path.resolve(args[1] || 'screenshot.png');
+          fs.mkdirSync(path.dirname(defaultPath), { recursive: true });
           fs.writeFileSync(defaultPath, Buffer.from(res.base64, 'base64'));
           console.log(JSON.stringify({
             success: true,
@@ -191,32 +215,10 @@ Commands:
       }
 
       case 'run': {
-        const prompt = args.slice(1).join(' ');
+        const prompt = args.slice(1).join(' ').trim();
         if (!prompt) throw new Error('Usage: browser-exec.mjs run <mission prompt>');
-        console.log(`Executing AI Mission: "${prompt}"...`);
-        // If mission matches youtube/music, do high-speed execution
-        const lower = prompt.toLowerCase();
-        if (lower.includes('youtube') && (lower.includes('song') || lower.includes('music') || lower.includes('arjit') || lower.includes('arijit'))) {
-          console.log('Detected music mission -> Navigating to YouTube and starting playback...');
-          await executeBridgeCommand('NAVIGATE', { url: 'https://www.youtube.com/results?search_query=arijit+singh+songs' });
-          await new Promise(r => setTimeout(r, 3500));
-          const dom = await executeBridgeCommand('GET_DOM_SNAPSHOT');
-          const watchLink = dom?.elements?.find(e => e.href && e.href.includes('/watch?v='))?.href || 'https://www.youtube.com/watch?v=q-RP99S_qK0';
-          await executeBridgeCommand('NAVIGATE', { url: watchLink });
-          await new Promise(r => setTimeout(r, 2000));
-          const page = await executeBridgeCommand('GET_PAGE_INFO');
-          console.log(JSON.stringify({ success: true, mission: prompt, playing: page?.title, url: page?.url }, null, 2));
-        } else if (lower.includes('google') || lower.includes('search')) {
-          const query = prompt.replace(/.*(?:search|google)\s+(?:for\s+)?/i, '').trim() || 'AI agent automation';
-          await executeBridgeCommand('NAVIGATE', { url: `https://www.google.com/search?q=${encodeURIComponent(query)}` });
-          await new Promise(r => setTimeout(r, 2500));
-          const page = await executeBridgeCommand('GET_PAGE_INFO');
-          console.log(JSON.stringify({ success: true, mission: prompt, resultsTitle: page?.title, headings: page?.headings }, null, 2));
-        } else {
-          // General observation
-          const page = await executeBridgeCommand('GET_PAGE_INFO');
-          console.log(JSON.stringify({ success: true, mission: prompt, currentPage: page?.title, url: page?.url }, null, 2));
-        }
+        const res = await executeBridgeCommand('EXECUTE_NATURAL_TASK', { prompt, mode: 'auto' }, 30000);
+        console.log(JSON.stringify(res, null, 2));
         break;
       }
 

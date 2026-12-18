@@ -19,6 +19,7 @@ import fs from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -43,16 +44,23 @@ function loadLocalToken() {
 }
 const DEFAULT_TOKEN = loadLocalToken();
 const WS_URL = process.env.BRIDGE_WS_URL || `ws://127.0.0.1:${DEFAULT_PORT}`;
-const PIPE_PATH = process.env.DRISHTI_PIPE_PATH || (process.platform === 'win32'
+const PIPE_PATH = process.env.BRIDGE_PIPE_PATH || (process.platform === 'win32'
   ? '\\\\.\\pipe\\drishti-bridge'
   : path.join(os.tmpdir(), 'drishti-bridge.sock'));
+
+function parseBoundedInt(raw, fallback, min, max) {
+  const n = Number.parseInt(String(raw ?? ''), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
 
 function executeViaNamedPipe(action, payload, timeoutMs) {
   return new Promise((resolve, reject) => {
     const sock = net.createConnection(PIPE_PATH);
     let settled = false;
+    let authenticated = false;
     let buf = '';
-    const id = 'drishti-' + Date.now().toString(36);
+    const id = randomUUID();
     const finish = (fn, val) => {
       if (settled) return;
       settled = true;
@@ -65,7 +73,7 @@ function executeViaNamedPipe(action, payload, timeoutMs) {
     }, timeoutMs);
 
     sock.on('connect', () => {
-      sock.write(JSON.stringify({ id, action, payload }) + '\n');
+      sock.write(JSON.stringify({ type: 'auth', token: DEFAULT_TOKEN, client: 'mcp' }) + '\n');
     });
     sock.on('data', (chunk) => {
       buf += chunk.toString('utf8');
@@ -74,17 +82,34 @@ function executeViaNamedPipe(action, payload, timeoutMs) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
         if (!line) continue;
+        let resp;
         try {
-          const resp = JSON.parse(line);
-          if (resp.id === id) {
-            if (resp.success) finish(resolve, resp.result);
-            else finish(reject, new Error(resp.error || 'Command failed'));
+          resp = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (!authenticated) {
+          const type = String(resp?.type || '');
+          if (type === 'auth_ok' || type === 'auth:ok' || type === 'auth_ack') {
+            authenticated = true;
+            sock.write(JSON.stringify({ id, action, payload }) + '\n');
+          } else if (type === 'auth_fail' || type === 'auth:fail') {
+            finish(reject, new Error('Named Pipe authentication failed (check .drishti-token or BRIDGE_AUTH_TOKEN).'));
             return;
           }
-        } catch {}
+          continue;
+        }
+        if (resp.id === id) {
+          if (resp.success) finish(resolve, resp.result);
+          else finish(reject, new Error(resp.error || 'Command failed'));
+          return;
+        }
       }
     });
     sock.on('error', (err) => finish(reject, err));
+    sock.on('close', () => {
+      if (!settled) finish(reject, new Error('Named Pipe closed before response'));
+    });
   });
 }
 
@@ -99,68 +124,73 @@ async function executeBridgeCommand(action, payload = {}, timeoutMs = 25000) {
   }
   return new Promise((resolve, reject) => {
     let ws;
+    let settled = false;
     try {
       ws = new WebSocket(WS_URL);
     } catch (err) {
       return reject(new Error(`Could not connect to WebSocket bridge at ${WS_URL}: ${err.message}`));
     }
 
-    const timer = setTimeout(() => {
-      try { ws.close(); } catch {}
-      reject(new Error(`Command ${action} timed out after ${timeoutMs}ms. Is Chrome/Brave running with the extension active?`));
-    }, timeoutMs);
-
     const cleanup = () => {
       clearTimeout(timer);
       try { ws.close(); } catch {}
     };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const succeed = (val) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const timer = setTimeout(() => {
+      fail(new Error(`Command ${action} timed out after ${timeoutMs}ms. Is Chrome/Brave running with the extension active?`));
+    }, timeoutMs);
+
+    const id = randomUUID();
+    let commandSent = false;
+    let responseHandled = false;
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({
-        type: 'auth',
-        token: DEFAULT_TOKEN,
-        client: 'mcp',
-      }));
+      try {
+        ws.send(JSON.stringify({ type: 'auth', token: DEFAULT_TOKEN, client: 'mcp' }));
+      } catch (err) {
+        fail(new Error(`Failed to send auth to bridge: ${err instanceof Error ? err.message : String(err)}`));
+      }
     };
 
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === 'auth:ok' || msg.type === 'auth_ok') {
-          const id = 'drishti-' + Date.now().toString(36);
-          
-          const onResponse = (respEvent) => {
-            try {
-              const resp = JSON.parse(respEvent.data);
-              if (resp.id === id) {
-                cleanup();
-                if (resp.success) {
-                  resolve(resp.result);
-                } else {
-                  reject(new Error(resp.error || 'Command failed'));
-                }
-              }
-            } catch (err) {
-              cleanup();
-              reject(err);
-            }
-          };
-
-          ws.addEventListener('message', onResponse);
+        if (!commandSent && msg.type === 'auth:ok') {
+          commandSent = true;
           ws.send(JSON.stringify({ id, action, payload }));
-        } else if (msg.type === 'auth:fail' || msg.type === 'auth_fail') {
-          cleanup();
-          reject(new Error(`Auth failed with bridge. Provided token: ${DEFAULT_TOKEN.slice(0, 8)}...`));
+          return;
+        }
+        if (!commandSent && msg.type === 'auth:fail') {
+          fail(new Error('Auth failed with bridge (check .drishti-token or BRIDGE_AUTH_TOKEN).'));
+          return;
+        }
+        if (commandSent && !responseHandled && msg.id === id) {
+          responseHandled = true;
+          if (msg.success) succeed(msg.result);
+          else fail(new Error(msg.error || 'Command failed'));
         }
       } catch (err) {
-        cleanup();
-        reject(err);
+        fail(err instanceof Error ? err : new Error(String(err)));
       }
     };
 
-    ws.onerror = (err) => {
-      cleanup();
-      reject(new Error(`Bridge connection refused on ${WS_URL}. Start bridge with 'pnpm bridge:start'.`));
+    ws.onerror = () => {
+      fail(new Error(`Bridge connection refused on ${WS_URL}. Start bridge with 'pnpm bridge:start'.`));
+    };
+    ws.onclose = () => {
+      if (!settled) fail(new Error(`Bridge connection closed before '${action}' completed.`));
     };
   });
 }
@@ -277,8 +307,11 @@ Commands:
       }
 
       case 'scroll': {
-        const direction = args[1] || 'down';
-        const amount = parseInt(args[2] || '300', 10);
+        const direction = String(args[1] || 'down').toLowerCase();
+        if (direction !== 'down' && direction !== 'up') {
+          throw new Error("Usage: drishti-exec.mjs scroll <down|up> [amount]");
+        }
+        const amount = parseBoundedInt(args[2], 300, 1, 10000);
         const res = await executeBridgeCommand('SCROLL', { direction, amount });
         console.log(JSON.stringify({ success: true, scrolled: direction, amount, result: res }, null, 2));
         break;
@@ -292,7 +325,7 @@ Commands:
 
       case 'axtree': {
         const maxNodes = args[1] ? parseInt(args[1], 10) : 120;
-        const res = await executeBridgeCommand('AXTREE', { maxNodes });
+        const res = await executeBridgeCommand('AXTREE', { maxNodes: Number.isFinite(maxNodes) && maxNodes > 0 ? Math.min(maxNodes, 3000) : 120 });
         printOut(res);
         break;
       }
@@ -305,8 +338,8 @@ Commands:
 
       case 'capture_api': {
         const urlPattern = args[1];
-        const timeoutMs = parseInt(args[2] || '8000', 10);
         if (!urlPattern) throw new Error('Usage: drishti-exec.mjs capture_api <urlPattern> [timeoutMs]');
+        const timeoutMs = parseBoundedInt(args[2], 8000, 500, 60000);
         const res = await executeBridgeCommand('CAPTURE_API', { urlPattern, timeoutMs }, timeoutMs + 5000);
         printOut(res);
         break;
@@ -320,8 +353,15 @@ Commands:
 
       case 'webmcp_call': {
         const toolName = args[1];
-        const jsonArgs = args[2] ? JSON.parse(args.slice(2).join(' ')) : {};
         if (!toolName) throw new Error('Usage: drishti-exec.mjs webmcp_call <toolName> [jsonArgs]');
+        let jsonArgs = {};
+        if (args[2]) {
+          try {
+            jsonArgs = JSON.parse(args.slice(2).join(' '));
+          } catch {
+            throw new Error('webmcp_call jsonArgs must be valid JSON object');
+          }
+        }
         const res = await executeBridgeCommand('WEBMCP_CALL', { toolName, args: jsonArgs });
         printOut(res);
         break;
@@ -343,7 +383,7 @@ Commands:
 
       case 'read': {
         const selector = args[1] || undefined;
-        const maxChars = args[2] ? parseInt(args[2], 10) : 2000;
+        const maxChars = parseBoundedInt(args[2], 2000, 100, 100000);
         const res = await executeBridgeCommand('READ_PAGE', { ...(selector ? { selector } : {}), maxChars });
         console.log(JSON.stringify(res, null, 2));
         break;
@@ -359,16 +399,16 @@ Commands:
 
       case 'wait_for': {
         const selector = args[1];
-        const timeoutMs = parseInt(args[2] || '10000', 10);
         if (!selector) throw new Error('Usage: drishti-exec.mjs wait_for <selector> [timeoutMs]');
+        const timeoutMs = parseBoundedInt(args[2], 10000, 100, 60000);
         const res = await executeBridgeCommand('WAIT_FOR', { selector, timeoutMs }, timeoutMs + 5000);
         printOut(res);
         break;
       }
 
       case 'wait_idle': {
-        const quietMs = parseInt(args[1] || '350', 10);
-        const timeoutMs = parseInt(args[2] || '5000', 10);
+        const quietMs = parseBoundedInt(args[1], 350, 50, 10000);
+        const timeoutMs = parseBoundedInt(args[2], 5000, 100, 60000);
         const res = await executeBridgeCommand('WAIT_IDLE', { quietMs, timeoutMs }, timeoutMs + 5000);
         printOut(res);
         break;
@@ -382,7 +422,7 @@ Commands:
       }
 
       case 'use_tab': {
-        const tabId = parseInt(args[1] || '', 10);
+        const tabId = parseBoundedInt(args[1], 0, 0, Number.MAX_SAFE_INTEGER);
         if (!tabId) throw new Error('Usage: drishti-exec.mjs use_tab <tabId>');
         const res = await executeBridgeCommand('USE_TAB', { tabId });
         console.log(JSON.stringify(res, null, 2));
@@ -390,7 +430,7 @@ Commands:
       }
 
       case 'switch_tab': {
-        const tabId = parseInt(args[1] || '', 10);
+        const tabId = parseBoundedInt(args[1], 0, 0, Number.MAX_SAFE_INTEGER);
         if (!tabId) throw new Error('Usage: drishti-exec.mjs switch_tab <tabId>');
         const res = await executeBridgeCommand('SWITCH_TAB', { tabId });
         console.log(JSON.stringify(res, null, 2));
@@ -414,6 +454,7 @@ Commands:
         const res = await executeBridgeCommand('SCREENSHOT', { format: 'png', quality: 90 });
         if (res && res.base64) {
           const defaultPath = path.resolve(args[1] || 'screenshot.png');
+          fs.mkdirSync(path.dirname(defaultPath), { recursive: true });
           fs.writeFileSync(defaultPath, Buffer.from(res.base64, 'base64'));
           console.log(JSON.stringify({
             success: true,
@@ -427,7 +468,7 @@ Commands:
       }
 
       case 'wait_download': {
-        const timeoutMs = parseInt(args[1] || '15000', 10);
+        const timeoutMs = parseBoundedInt(args[1], 15000, 500, 120000);
         const res = await executeBridgeCommand('WAIT_DOWNLOAD', { timeoutMs }, timeoutMs + 5000);
         console.log(JSON.stringify(res, null, 2));
         break;
@@ -553,12 +594,21 @@ Commands:
         } catch {}
         let pipeAlive = false;
         let extStatus = null;
+        let connectionError = '';
         try {
           extStatus = await executeViaNamedPipe('BROWSER_STATUS', {}, 2500);
           pipeAlive = true;
-        } catch {}
+        } catch (err) {
+          connectionError = err instanceof Error ? err.message : String(err);
+          try {
+            extStatus = await executeBridgeCommand('BROWSER_STATUS', {}, 2500);
+          } catch (wsErr) {
+            if (!connectionError) connectionError = wsErr instanceof Error ? wsErr.message : String(wsErr);
+          }
+        }
+        const extensionReachable = Boolean(extStatus && typeof extStatus === 'object' && extStatus.connected);
         printOut({
-          ok: Boolean(extStatus?.connected) && mcpRegistered,
+          ok: extensionReachable && mcpRegistered,
           tokenPresent: /^[a-f0-9]{64}$/i.test(DEFAULT_TOKEN),
           pipePath: PIPE_PATH,
           pipeAlive,
@@ -566,6 +616,7 @@ Commands:
           lazyTools,
           skillInstalled: fs.existsSync(skillPath),
           extension: extStatus,
+          ...(connectionError ? { error: connectionError } : {}),
         });
         break;
       }
@@ -580,30 +631,10 @@ Commands:
       }
 
       case 'run': {
-        const prompt = args.slice(1).join(' ');
+        const prompt = args.slice(1).join(' ').trim();
         if (!prompt) throw new Error('Usage: drishti-exec.mjs run <mission prompt>');
-        console.log(`[Drishti AI] Executing Mission: "${prompt}"...`);
-        const lower = prompt.toLowerCase();
-        if (lower.includes('youtube') && (lower.includes('song') || lower.includes('music') || lower.includes('arjit') || lower.includes('arijit'))) {
-          console.log('[Drishti AI] Music mission detected -> Navigating to YouTube...');
-          await executeBridgeCommand('NAVIGATE', { url: 'https://www.youtube.com/results?search_query=arijit+singh+songs' });
-          await new Promise(r => setTimeout(r, 3500));
-          const dom = await executeBridgeCommand('GET_DOM_SNAPSHOT');
-          const watchLink = dom?.elements?.find(e => e.href && e.href.includes('/watch?v='))?.href || 'https://www.youtube.com/watch?v=q-RP99S_qK0';
-          await executeBridgeCommand('NAVIGATE', { url: watchLink });
-          await new Promise(r => setTimeout(r, 2000));
-          const page = await executeBridgeCommand('GET_PAGE_INFO');
-          console.log(JSON.stringify({ success: true, mission: prompt, playing: page?.title, url: page?.url }, null, 2));
-        } else if (lower.includes('google') || lower.includes('search')) {
-          const query = prompt.replace(/.*(?:search|google)\s+(?:for\s+)?/i, '').trim() || 'AI agent automation';
-          await executeBridgeCommand('NAVIGATE', { url: `https://www.google.com/search?q=${encodeURIComponent(query)}` });
-          await new Promise(r => setTimeout(r, 2500));
-          const page = await executeBridgeCommand('GET_PAGE_INFO');
-          console.log(JSON.stringify({ success: true, mission: prompt, resultsTitle: page?.title, headings: page?.headings }, null, 2));
-        } else {
-          const page = await executeBridgeCommand('GET_PAGE_INFO');
-          console.log(JSON.stringify({ success: true, mission: prompt, currentPage: page?.title, url: page?.url }, null, 2));
-        }
+        const res = await executeBridgeCommand('EXECUTE_NATURAL_TASK', { prompt, mode: 'auto' }, 30000);
+        printOut(res);
         break;
       }
 

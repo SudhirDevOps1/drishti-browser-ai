@@ -8,7 +8,7 @@
   - **Native Messaging + Named Pipe** (`com.drishti.bridge` / `\\.\pipe\drishti-bridge`) across Chrome, Brave, Edge & Chromium with automatic `ws://127.0.0.1:7483` fallback
   - **Persistent `chrome.debugger` sessions** (`CdpSessionManager`, 2s attach timeout, 60s idle auto-detach) for low-latency clicks, `evaluate`, and `printToPDF`
   - **Popup Bridge Power Switch (`Turn OFF` / `Turn ON`):** Persists `bridgeEnabled`, cleanly closes Native Host / WebSocket, stops reconnect loops, and detaches debugger sessions
-  - **51 MCP Tools** (`DRISHTI_LAZY_TOOLS=1` core mode + `browser_run` batching + `saveAs`/`{{var}}` interpolation) & full CLI parity (`scripts/drishti-exec.mjs batch`, `doctor`, `wait_idle`) over Named Pipe
+  - **68 MCP Tools** (`DRISHTI_LAZY_TOOLS=1` core mode + `browser_run` batching + `saveAs`/`{{var}}` interpolation) & full CLI parity (`scripts/drishti-exec.mjs batch`, `doctor`, `wait_idle`) over Named Pipe
   - **Next-Gen Capabilities:** CDP Accessibility Tree (`browser_axtree` + `backendNodeId` click), WebMCP (`browser_webmcp_discover` / `browser_webmcp_call`), Structured Smart Extractor (`browser_extract_structured`), and Live CDP API Capture (`browser_capture_api`)
   - **Visible-Only Compact DOM Snapshots** (`visibleOnly: true`, `120`-char caps, zero hidden-ref duplicates) & `wait_download` async download tracking
   - **Batched Live Benchmark (NPM + GitHub Trending TS + Wikipedia + MDN):** `8` calls, `100%` (`8/8`) pass rate, `4,119` fresh tokens, `21.31 s` total, `8` PNGs + `report.pdf`

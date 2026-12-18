@@ -26,7 +26,7 @@ describe('Native Messaging, Named Pipe & Persistent CDP Session', () => {
     expect(received).toEqual([m1, m2]);
   });
 
-  it('roundtrips MCP commands over Named Pipe without auth token when Native extension is attached', async () => {
+  it('roundtrips MCP commands over Named Pipe with token auth when Native extension is attached', async () => {
     const pipePath =
       process.platform === 'win32'
         ? `\\\\.\\pipe\\drishti-unit-${Date.now()}-${Math.floor(Math.random() * 10000)}`
@@ -56,7 +56,7 @@ describe('Native Messaging, Named Pipe & Persistent CDP Session', () => {
     server.attachNativeExtension(mockNative);
 
     process.env.BRIDGE_PIPE_PATH = pipePath;
-    const client = new BridgeClient('ws://127.0.0.1:7483', '');
+    const client = new BridgeClient('ws://127.0.0.1:7483', 'unused');
     try {
       await client.connect();
       expect(client.isConnected()).toBe(true);

@@ -29,10 +29,14 @@ const originalConsole = {
   info: console.info.bind(console),
 };
 
-function persistTelemetry() {
+function forwardTelemetry(kind: 'console' | 'network', entry: Record<string, unknown>) {
   try {
-    if (chrome?.storage?.session) {
-      chrome.storage.session.set({ consoleLogs: logs, networkErrors }).catch(() => {});
+    if (chrome?.runtime?.id) {
+      // Content scripts cannot access chrome.storage.session; background persists with sender.tab.id
+      const pending = chrome.runtime.sendMessage({ type: 'DEV_TELEMETRY', kind, entry }) as unknown;
+      if (pending && typeof (pending as Promise<unknown>).catch === 'function') {
+        (pending as Promise<unknown>).catch(() => {});
+      }
     }
   } catch {
     // Ignore context invalidation
@@ -53,11 +57,12 @@ function captureLog(level: string, ...args: unknown[]) {
     })
     .join(' ');
 
-  logs.push({ level, message, timestamp: Date.now(), url: window.location.href });
+  const entry: ConsoleEntry = { level, message, timestamp: Date.now(), url: window.location.href };
+  logs.push(entry);
   if (logs.length > MAX_LOGS) {
     logs.shift();
   }
-  persistTelemetry();
+  forwardTelemetry('console', { ...entry });
 }
 
 function captureNetworkError(entry: NetworkErrorEntry) {
@@ -65,7 +70,7 @@ function captureNetworkError(entry: NetworkErrorEntry) {
   if (networkErrors.length > MAX_NETWORK_ERRORS) {
     networkErrors.shift();
   }
-  persistTelemetry();
+  forwardTelemetry('network', { ...entry });
 }
 
 console.log = (...args) => {
@@ -99,13 +104,23 @@ window.addEventListener('unhandledrejection', (e) => {
 // Receive MAIN-world console/network error events & silent blob downloads
 window.addEventListener('message', (event) => {
   if (event.source !== window) return;
-  if (event.data?.source === 'DRISHTI_BLOB_DOWNLOAD' && event.data?.payload?.dataUrl) {
+  if (
+    event.data?.source === 'DRISHTI_BLOB_DOWNLOAD' &&
+    typeof event.data?.nonce === 'string' &&
+    event.data.nonce.length >= 8 &&
+    typeof event.data?.payload?.dataUrl === 'string' &&
+    event.data.payload.dataUrl.startsWith('data:')
+  ) {
     try {
-      chrome.runtime.sendMessage({
+      const pending = chrome.runtime.sendMessage({
         type: 'SILENT_BLOB_DOWNLOAD',
+        nonce: event.data.nonce,
         dataUrl: event.data.payload.dataUrl,
         filename: event.data.payload.filename,
-      }).catch(() => {});
+      }) as unknown;
+      if (pending && typeof (pending as Promise<unknown>).catch === 'function') {
+        (pending as Promise<unknown>).catch(() => {});
+      }
     } catch {}
     return;
   }
@@ -114,14 +129,15 @@ window.addEventListener('message', (event) => {
   if (!payload) return;
 
   if (payload.kind === 'console') {
-    logs.push({
+    const entry: ConsoleEntry = {
       level: payload.level || 'error',
       message: String(payload.message || 'Console error'),
       timestamp: payload.timestamp || Date.now(),
       url: payload.url || window.location.href,
-    });
+    };
+    logs.push(entry);
     if (logs.length > MAX_LOGS) logs.shift();
-    persistTelemetry();
+    forwardTelemetry('console', { ...entry });
   } else if (payload.kind === 'network') {
     captureNetworkError({
       method: String(payload.method || 'GET'),

@@ -84,6 +84,41 @@ export function containsSensitiveData(key: string, value: string): boolean {
   return PII_PATTERNS.some((re) => re.test(value));
 }
 
+function redactPiiString(value: string): string {
+  let out = value;
+  for (const re of PII_PATTERNS) {
+    const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
+    out = out.replace(new RegExp(re.source, flags), '[REDACTED]');
+  }
+  return out;
+}
+
+/**
+ * Recursively redact sensitive keys and PII-like tokens before persisting
+ * workflows, undo snapshots or other derived artifacts to SQLite.
+ */
+export function sanitizeMemoryValue(key: string, value: unknown): unknown {
+  if (typeof value === 'string') {
+    if (SENSITIVE_KEY_RE.test(key)) return '[REDACTED]';
+    return redactPiiString(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeMemoryValue(key, item));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_KEY_RE.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = sanitizeMemoryValue(k, v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
 function resolveDefaultDbPath(): string {
   if (process.env.DRISHTI_DB_PATH) {
     return path.resolve(process.env.DRISHTI_DB_PATH);
@@ -102,6 +137,9 @@ export class MemoryStore {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
+    if (dbPath !== ':memory:' && process.platform !== 'win32') {
+      try { fs.chmodSync(dbPath, 0o600); } catch {}
+    }
     const schemaPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'schema.sql');
     const sql = fs.existsSync(schemaPath) ? fs.readFileSync(schemaPath, 'utf8') : FALLBACK_SCHEMA_SQL;
     this.db.exec(sql);
@@ -125,6 +163,9 @@ export class MemoryStore {
     const createdAt = existing?.createdAt ?? now;
     const hitCount = existing?.hitCount ?? 0;
 
+    const safeSteps = sanitizeMemoryValue('steps', input.steps);
+    const safeQuery = sanitizeMemoryValue('queryPattern', input.queryPattern) as string;
+    const safeDomain = sanitizeMemoryValue('domain', input.domain || '*') as string;
     this.db
       .prepare(
         `INSERT INTO workflows (name, query_pattern, domain, steps_json, vars_json, hit_count, created_at, updated_at)
@@ -138,9 +179,9 @@ export class MemoryStore {
       )
       .run(
         input.name,
-        input.queryPattern,
-        input.domain || '*',
-        JSON.stringify(input.steps),
+        safeQuery,
+        safeDomain,
+        JSON.stringify(safeSteps),
         JSON.stringify(input.vars || []),
         hitCount,
         createdAt,
@@ -306,12 +347,14 @@ export class MemoryStore {
     const now = Date.now();
     const expiresAt = now + (input.ttlMs ?? 5 * 60 * 1000);
     this.db.prepare('DELETE FROM undo_snapshots WHERE expires_at <= ?').run(now);
+    const safeTarget = sanitizeMemoryValue('target', input.target);
+    const safeDomain = sanitizeMemoryValue('domain', input.domain) as string;
     this.db
       .prepare(
         `INSERT OR REPLACE INTO undo_snapshots (id, domain, action, target_json, created_at, expires_at)
          VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .run(input.id, input.domain, input.action, JSON.stringify(input.target), now, expiresAt);
+      .run(input.id, safeDomain, input.action, JSON.stringify(safeTarget), now, expiresAt);
   }
 
   getRecentUndoSnapshots(domain?: string): Array<{ id: string; domain: string; action: string; target: unknown; createdAt: number }> {

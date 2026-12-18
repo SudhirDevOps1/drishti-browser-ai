@@ -25,7 +25,7 @@
 <p align="center">
   <a href="https://sudhirdevops1.github.io/drishti-browser-ai/">Live Website</a> •
   <a href="#installation--setup">Installation</a> •
-  <a href="#mcp-tools-catalog-51-tools">51 MCP Tools</a> •
+  <a href="#mcp-tools-catalog-68-tools">68 MCP Tools</a> •
   <a href="#security--privacy-architecture">Security</a> •
   <a href="docs/windows-install.md">Windows Guide</a> •
   <a href="docs/troubleshooting.md">Troubleshooting</a>
@@ -92,7 +92,7 @@ graph TD
   end
 
   subgraph MCP_GATEWAY ["MCP Server (apps/mcp-server)"]
-    MS["51 MCP Tools (@modelcontextprotocol/sdk + Zod)"]
+    MS["68 MCP Tools (@modelcontextprotocol/sdk + Zod)"]
     SQL["node:sqlite Memory & Selector Cache"]
     CLI["scripts/drishti-exec.mjs (CLI + batch)"]
   end
@@ -126,20 +126,21 @@ graph TD
 
 ---
 
-## MCP Tools Catalog (51 Tools)
+## MCP Tools Catalog (68 Tools)
 
 Registered tool definitions live in `apps/mcp-server/src/tools/index.ts`; parameter schemas and examples are documented in [docs/mcp-tools-reference.md](docs/mcp-tools-reference.md).
 
 | Category | Count | Registered Tools |
 |---|---|---|
-| **Browser Core** | 7 | `browser_bridge_health`, `browser_status`, `browser_observe`, `browser_snapshot`, `browser_screenshot`, `browser_inspect`, `browser_confirm` |
+| **Browser Core & CDP** | 13 | `browser_bridge_health`, `browser_status`, `browser_observe`, `browser_snapshot`, `browser_screenshot`, `browser_print_pdf`, `browser_inspect`, `browser_get_page_info`, `browser_axtree`, `browser_webmcp_discover`, `browser_webmcp_call`, `browser_extract_structured`, `browser_capture_api` |
 | **Navigation** | 6 | `browser_navigate`, `browser_back`, `browser_forward`, `browser_reload`, `browser_wait`, `browser_wait_for` |
-| **Tab Management** | 6 | `browser_list_tabs`, `browser_switch_tab`, `browser_new_tab`, `browser_close_tab`, `browser_use_tab`, `browser_group_tabs` |
-| **Interaction** | 10 | `browser_click`, `browser_double_click`, `browser_hover`, `browser_type`, `browser_fill`, `browser_press_key`, `browser_scroll`, `browser_scroll_into_view`, `browser_select`, `browser_drag` |
-| **Content Extraction** | 5 | `browser_get_text`, `browser_get_links`, `browser_find_element`, `browser_get_tables`, `browser_get_forms` |
-| **Automation & Downloads** | 10 | `browser_get_page_info`, `browser_batch_compare`, `browser_download`, `browser_wait_download`, `browser_handle_save_dialog`, `browser_execute_workflow`, `browser_verify_action`, `browser_task`, `browser_task_status`, `browser_stop_task` |
-| **Debugging & Telemetry** | 3 | `browser_console`, `browser_get_errors`, `browser_network_inspect` |
-| **Workflow & Memory** | 8 | `browser_get_missions`, `browser_update_mission`, `browser_memory`, `workflow_start`, `workflow_stop`, `workflow_run`, `workflow_list`, `workflow_match` |
+| **Tab Management** | 6 | `browser_list_tabs`, `browser_new_tab`, `browser_switch_tab`, `browser_close_tab`, `browser_group_tabs`, `browser_use_tab` |
+| **Interaction** | 10 | `browser_click`, `browser_double_click`, `browser_hover`, `browser_type`, `browser_fill`, `browser_press_key`, `browser_scroll`, `browser_select`, `browser_drag`, `browser_scroll_into_view` |
+| **Content Extraction** | 8 | `browser_get_text`, `browser_get_links`, `browser_find_element`, `browser_get_tables`, `browser_get_forms`, `browser_evaluate`, `browser_read`, `browser_grep` |
+| **Composite Batching** | 2 | `browser_run`, `browser_tools` |
+| **Automation & Downloads** | 11 | `browser_execute_workflow`, `browser_verify_action`, `browser_task_status`, `browser_stop_task`, `browser_batch_compare`, `browser_get_missions`, `browser_update_mission`, `browser_download`, `browser_wait_download`, `browser_handle_save_dialog`, `browser_request_human_help` |
+| **Debugging & Audit** | 4 | `browser_console`, `browser_get_errors`, `browser_network_inspect`, `browser_audit` |
+| **Workflow & Memory** | 8 | `workflow_start`, `workflow_stop`, `workflow_run`, `workflow_list`, `workflow_match`, `browser_memory`, `browser_confirm`, `browser_task` |
 
 ---
 
@@ -156,7 +157,7 @@ Set up Drishti Browser AI (दृष्टि) for me so you can control my Chro
    - Only clone https://github.com/SudhirDevOps1/drishti-browser-ai.git into a dedicated tools folder (NOT inside my current project) if it is not installed yet, then run `pnpm install && pnpm -r run build`.
 2. Inside the Drishti folder, run `pnpm native:install && pnpm setup:agent -- --client <your_client>` (or `auto`):
    - Registers Native Messaging (`com.drishti.bridge`) for Chrome, Brave, Edge & Chromium (no manual `pnpm bridge:start` or token copy-paste needed).
-   - Registers `drishti-browser-ai` (51 MCP tools; `DRISHTI_LAZY_TOOLS=1` enabled by default for ~18 core tools + `browser_tools` discovery) in that AI client's MCP config.
+   - Registers `drishti-browser-ai` (68 MCP tools; `DRISHTI_LAZY_TOOLS=1` enabled by default for 18 core tools + `browser_tools` discovery) in that AI client's MCP config.
    - Installs `drishti-browser-agent/SKILL.md` into that client's skills directory.
 3. Clean up any temporary setup files; if freshly cloned solely for runtime use, remove non-runtime folders (`apps/web-showcase`, `tests`) after building.
 4. Tell me to reload `extension-ready-to-install/` once in `chrome://extensions/` (or `brave://extensions/`) and verify it auto-connects.
