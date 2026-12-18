@@ -1,10 +1,30 @@
 # MCP Tools Reference — Drishti Browser AI
 
-Drishti Browser AI registers **63 official browser automation tools** with the Model Context Protocol (MCP). Every tool includes validated JSON Schemas, strict parameter typing, and structured outputs.
+Drishti Browser AI registers **51 official browser automation tools** with the Model Context Protocol (MCP). Every tool includes validated JSON Schemas, strict parameter typing, and structured outputs.
 
 ---
 
 ## 1. Browser Core Tools
+
+### `browser_axtree`
+- **Description:** Returns a compact CDP Accessibility Tree (`@axN` refs with semantic role, AccName, and `backendNodeId`) across Shadow DOM and SPAs with ~60% fewer tokens than DOM snapshots.
+- **Parameters:** `maxNodes` *(optional, number, default 120)*, `depth` *(optional, number, default 6)*, `tabId` *(optional, number)*.
+
+### `browser_webmcp_discover`
+- **Description:** Discovers native WebMCP tools exposed by the current page (`navigator.modelContext` and declarative `[toolname]` forms).
+- **Parameters:** `tabId` *(optional, number)*.
+
+### `browser_webmcp_call`
+- **Description:** Invokes a discovered WebMCP tool on the current page by `toolName` and JSON `args`.
+- **Parameters:** `toolName` *(required, string)*, `args` *(optional, object)*, `tabId` *(optional, number)*.
+
+### `browser_extract_structured`
+- **Description:** Extracts `jsonLd`, `openGraph`, visible `headings`, `media` (`<img>`/`<video>` URLs), and element counts in 1 call.
+- **Parameters:** `tabId` *(optional, number)*.
+
+### `browser_capture_api`
+- **Description:** Waits for and captures a matching XHR/Fetch JSON API response via CDP `Network.getResponseBody`.
+- **Parameters:** `urlPattern` *(required, string)*, `timeoutMs` *(optional, number, default 8000)*, `tabId` *(optional, number)*.
 
 ### `browser_bridge_health`
 - **Description:** Real-time health diagnostic check across the local WebSocket bridge. Measures round-trip ping latency (ms), returns active tab ID, title, URL, open tab count, and formatted session summary.

@@ -43,6 +43,11 @@ describe('Tool Dispatch & Registry Parity', () => {
       browser_bridge_health: 'BROWSER_BRIDGE_HEALTH',
       browser_observe: 'OBSERVE',
       browser_snapshot: 'GET_DOM_SNAPSHOT',
+      browser_axtree: 'AXTREE',
+      browser_webmcp_discover: 'WEBMCP_DISCOVER',
+      browser_webmcp_call: 'WEBMCP_CALL',
+      browser_extract_structured: 'EXTRACT_STRUCTURED',
+      browser_capture_api: 'CAPTURE_API',
       browser_screenshot: 'SCREENSHOT',
       browser_inspect: 'INSPECT',
       browser_get_page_info: 'GET_PAGE_INFO',
@@ -121,7 +126,7 @@ describe('P0 Fixes & Output Caps Regression', () => {
 
   it('preserves output caps in background.ts', () => {
     expect(bgSource).toContain('.slice(0, 200)'); // snapshot & links cap
-    expect(bgSource).toContain('.slice(0, 240)'); // element text cap
+    expect(bgSource).toContain('.slice(0, maxText)'); // element text cap (120 compact / 240 full)
     expect(bgSource).toContain('.slice(0, 16000)'); // get_text cap
     expect(bgSource).toContain('slice(0, 2000)'); // observe cap
   });
@@ -262,6 +267,22 @@ describe('Safety, PII Redaction & Audit Log', () => {
     expect(compositeTools).toContain("evaluate: 'EVALUATE'");
     expect(compositeTools).toContain("read: 'READ_PAGE'");
     expect(compositeTools).toContain("grep: 'GREP_PAGE'");
+    expect(compositeTools).toContain("wait_download: 'WAIT_DOWNLOAD'");
+    expect(compositeTools).toContain("wait_idle: 'WAIT_IDLE'");
+    expect(compositeTools).toContain('saveAs');
+    expect(compositeTools).toContain("action === 'print_pdf'");
+    expect(bgSource).toContain('if (!includeHidden && !isVisible)');
+    expect(bgSource).toContain('async function waitIdle');
+    expect(bgSource).toContain('async function getAxTree');
+    expect(bgSource).toContain('async function webmcpDiscover');
+    expect(bgSource).toContain('async function extractStructured');
+    expect(bgSource).toContain('async function captureApi');
+    const toolsIdx = readFileSync(join(ROOT, 'apps/mcp-server/src/tools/index.ts'), 'utf8');
+    expect(toolsIdx).toContain("'browser_wait_download'");
+    const cliSrc = readFileSync(join(ROOT, 'scripts/drishti-exec.mjs'), 'utf8');
+    expect(cliSrc).toContain("case 'batch':");
+    expect(cliSrc).toContain("case 'doctor':");
+    expect(cliSrc).toContain('executeViaNamedPipe');
 
     // Selector precision: repo link filter excludes /topics/, /search/, and nav links
     const filterRepoLinks = (links: Array<{ href: string; inNav: boolean }>) =>
