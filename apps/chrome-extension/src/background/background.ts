@@ -604,6 +604,11 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
       case 'OBSERVE':
       case 'browser_observe':   result = await observePage(payload); break;
       case 'GET_DOM_SNAPSHOT':  result = await getDomSnapshot(payload); break;
+      case 'AXTREE':            result = await getAxTree(payload); break;
+      case 'WEBMCP_DISCOVER':   result = await webmcpDiscover(payload); break;
+      case 'WEBMCP_CALL':       result = await webmcpCall(payload); break;
+      case 'EXTRACT_STRUCTURED': result = await extractStructured(payload); break;
+      case 'CAPTURE_API':       result = await captureApi(payload); break;
       case 'INSPECT':           result = await inspectElement(payload); break;
       case 'GET_TEXT':          result = await getPageText(payload); break;
       case 'EVALUATE':          result = await evaluateInPage(payload); break;
@@ -624,6 +629,7 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
       case 'DRAG':              result = await dragAndDrop(payload); break;
       case 'WAIT':              result = await waitCommand(payload); break;
       case 'WAIT_FOR':          result = await waitForCondition(payload); break;
+      case 'WAIT_IDLE':         result = await waitIdle(payload); break;
       case 'DOWNLOAD_MEDIA':    result = await downloadMedia(payload); break;
       case 'DOWNLOAD_STATUS':   result = await getDownloadStatus(payload); break;
       case 'WAIT_DOWNLOAD':     result = await waitDownload(payload); break;
@@ -1217,10 +1223,13 @@ async function getDomSnapshot(payload: Record<string, unknown>): Promise<unknown
   assertTabWritable(target, payload);
 
   const includeHtml = Boolean(payload.includeHtml);
+  const includeHidden = Boolean(payload.includeHidden);
+  const compact = payload.compact !== false;
+  const maxElements = Math.min(Math.max(Number(payload.maxElements ?? 150) || 150, 10), 250);
   const results = await chrome.scripting.executeScript({
     target: { tabId: target },
     func: extractDomSnapshot,
-    args: [includeHtml],
+    args: [includeHtml, includeHidden, compact, maxElements],
   });
 
   return results[0]?.result;
@@ -1245,18 +1254,23 @@ export interface ElementSnapshot {
 }
 
 // This function runs in the page context
-function extractDomSnapshot(includeHtml = false) {
+function extractDomSnapshot(
+  includeHtml = false,
+  includeHidden = false,
+  compact = true,
+  maxElements = 150
+) {
   const elements: ElementSnapshot[] = [];
   const INTERACTIVE_SELECTOR =
     'a, button, input, select, textarea, [contenteditable="true"], [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], [role="tab"], [role="switch"], [role="menuitem"], [onclick], [tabindex]';
   const collected: Element[] = [];
   const collectInteractive = (root: ParentNode, depth = 0) => {
-    if (depth > 4 || collected.length >= 250) return;
+    if (depth > 4 || collected.length >= 400) return;
     root.querySelectorAll(INTERACTIVE_SELECTOR).forEach((el) => {
-      if (collected.length < 250) collected.push(el);
+      if (collected.length < 400) collected.push(el);
     });
     root.querySelectorAll('*').forEach((host) => {
-      if (host.shadowRoot && collected.length < 250) {
+      if (host.shadowRoot && collected.length < 400) {
         collectInteractive(host.shadowRoot, depth + 1);
       }
     });
@@ -1265,7 +1279,10 @@ function extractDomSnapshot(includeHtml = false) {
   const interactive = collected;
 
   let refIndex = 0;
+  const maxText = compact ? 120 : 240;
+  const maxValue = compact ? 120 : 500;
   interactive.forEach((el) => {
+    if (elements.length >= maxElements) return;
     if (
       el.closest(
         'ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer, [data-ad], [aria-label*="Sponsored"]'
@@ -1274,10 +1291,15 @@ function extractDomSnapshot(includeHtml = false) {
       return;
     }
     const rect = el.getBoundingClientRect();
+    const cs = window.getComputedStyle(el);
     const isVisible =
       rect.width > 0 &&
       rect.height > 0 &&
-      window.getComputedStyle(el).display !== 'none';
+      cs.display !== 'none' &&
+      cs.visibility !== 'hidden';
+    if (!includeHidden && !isVisible) {
+      return;
+    }
 
     refIndex += 1;
     const ref = `@e${refIndex}`;
@@ -1291,13 +1313,18 @@ function extractDomSnapshot(includeHtml = false) {
         ? `#${el.id}`
         : `[data-drishti-ref="${ref}"]`,
       tag: el.tagName.toLowerCase(),
-      text: (el.textContent || '').trim().slice(0, 240),
+      text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, maxText),
       role: el.getAttribute('role') || undefined,
       ariaLabel: el.getAttribute('aria-label') || undefined,
       id: el.id || undefined,
-      classes: typeof el.className === 'string' && el.className
-        ? el.className.split(' ').filter(Boolean)
-        : undefined,
+      ...(compact
+        ? {}
+        : {
+            classes:
+              typeof el.className === 'string' && el.className
+                ? el.className.split(' ').filter(Boolean)
+                : undefined,
+          }),
       bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
       visible: isVisible,
       interactive: true,
@@ -1306,11 +1333,13 @@ function extractDomSnapshot(includeHtml = false) {
     if (el instanceof HTMLInputElement) {
       snap.type = el.type;
       snap.placeholder = el.placeholder || undefined;
-      if (el.type !== 'password') snap.value = el.value;
+      if (el.type !== 'password' && el.value) snap.value = el.value.slice(0, maxValue);
     }
     if (el instanceof HTMLAnchorElement) snap.href = el.href;
-    if (el instanceof HTMLSelectElement) snap.value = el.value;
-    if (el instanceof HTMLTextAreaElement) snap.value = el.value;
+    if (el instanceof HTMLSelectElement && el.value) snap.value = el.value.slice(0, maxValue);
+    if (el instanceof HTMLTextAreaElement && el.value && !el.classList.contains('g-recaptcha-response')) {
+      snap.value = el.value.slice(0, maxValue);
+    }
 
     elements.push(snap);
   });
@@ -1318,13 +1347,13 @@ function extractDomSnapshot(includeHtml = false) {
   return {
     url: window.location.href,
     title: document.title,
-    elements: elements.slice(0, 200), // cap at 200 elements
-    headings: Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(
-      h => ({
+    elements,
+    headings: Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'))
+      .slice(0, compact ? 25 : 100)
+      .map((h) => ({
         level: h.tagName,
-        text: h.textContent?.trim().slice(0, 300),
-      })
-    ),
+        text: h.textContent?.trim().slice(0, compact ? 140 : 300),
+      })),
     metaDescription: document
       .querySelector('meta[name="description"]')
       ?.getAttribute('content'),
@@ -1599,6 +1628,30 @@ async function clickElement(payload: Record<string, unknown>): Promise<unknown> 
     (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
   if (!target) throw new Error('No active tab');
   assertTabWritable(target, payload);
+
+  if (typeof payload.backendNodeId === 'number') {
+    const t0 = Date.now();
+    await yieldIfHumanActive();
+    await cdpSession.sendCommand(target, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: payload.backendNodeId }).catch(() => {});
+    const box = (await cdpSession.sendCommand(target, 'DOM.getBoxModel', { backendNodeId: payload.backendNodeId })) as {
+      model?: { content?: number[] };
+    };
+    const pts = box?.model?.content;
+    if (!pts || pts.length < 8) {
+      throw new Error(`backendNodeId ${payload.backendNodeId} has no visible box model`);
+    }
+    const cx = Math.round((pts[0] + pts[4]) / 2);
+    const cy = Math.round((pts[1] + pts[5]) / 2);
+    const okCdp = await trustedCdpClick(target, cx, cy, Boolean(payload.doubleClick));
+    return {
+      ok: okCdp,
+      action: payload.doubleClick ? 'double_click' : 'click',
+      target: `ax:${payload.backendNodeId}`,
+      diff: 'summary',
+      verified: okCdp,
+      ms: Date.now() - t0,
+    };
+  }
 
   let hostname = '';
   try {
@@ -2904,6 +2957,46 @@ async function waitCommand(payload: Record<string, unknown>): Promise<unknown> {
   return { waited: ms + 'ms' };
 }
 
+async function waitIdle(payload: Record<string, unknown>): Promise<unknown> {
+  const tabId = payload.tabId as number | undefined;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (!target) throw new Error('No active tab');
+  const quietMs = Math.min(Math.max(Number(payload.quietMs ?? 350) || 350, 100), 3000);
+  const timeoutMs = Math.min(Math.max(Number(payload.timeoutMs ?? 5000) || 5000, 300), 15000);
+  const res = await chrome.scripting.executeScript({
+    target: { tabId: target },
+    func: async (qMs: number, maxMs: number) => {
+      const started = performance.now();
+      await new Promise<void>((resolve) => {
+        let done = false;
+        let quietTimer = setTimeout(finish, qMs);
+        const maxTimer = setTimeout(finish, maxMs);
+        const observer = new MutationObserver(() => {
+          clearTimeout(quietTimer);
+          quietTimer = setTimeout(finish, qMs);
+        });
+        function finish() {
+          if (done) return;
+          done = true;
+          clearTimeout(quietTimer);
+          clearTimeout(maxTimer);
+          observer.disconnect();
+          resolve();
+        }
+        if (document.body) {
+          observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+        }
+      });
+      return { settled: true, waitedMs: Math.round(performance.now() - started) };
+    },
+    args: [quietMs, timeoutMs],
+  });
+  return res[0]?.result ?? { settled: true, waitedMs: 0 };
+}
+
 async function executeNaturalTask(prompt: string, _mode: string, tabId?: number): Promise<{ success: boolean; steps: string[] }> {
   const { automationEnabled } = await chrome.storage.local.get('automationEnabled');
   if (automationEnabled === false) {
@@ -3847,5 +3940,289 @@ async function waitDownload(payload: Record<string, unknown>): Promise<unknown> 
         });
       }
     }, 1000);
+  });
+}
+
+async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
+  const tabId = payload.tabId as number | undefined;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (!target) throw new Error('No active tab');
+  const maxNodes = Math.min(Math.max(Number(payload.maxNodes ?? 120) || 120, 10), 300);
+  const depth = Math.min(Math.max(Number(payload.depth ?? 6) || 6, 2), 12);
+
+  await cdpSession.sendCommand(target, 'Accessibility.enable', {});
+  const res = (await cdpSession.sendCommand(target, 'Accessibility.getFullAXTree', { depth })) as {
+    nodes?: Array<{
+      ignored?: boolean;
+      role?: { value?: string };
+      name?: { value?: string };
+      value?: { value?: unknown };
+      backendDOMNodeId?: number;
+    }>;
+  };
+  await cdpSession.sendCommand(target, 'Accessibility.disable', {}).catch(() => {});
+
+  const KEEP_ROLES = new Set([
+    'button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio',
+    'switch', 'tab', 'menuitem', 'option', 'heading', 'img', 'slider',
+  ]);
+  const nodes: Array<{ ref: string; role: string; name: string; backendNodeId?: number; value?: string }> = [];
+  let idx = 0;
+  for (const n of res?.nodes || []) {
+    if (nodes.length >= maxNodes) break;
+    if (n.ignored) continue;
+    const role = String(n.role?.value || '');
+    const name = String(n.name?.value || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!KEEP_ROLES.has(role)) continue;
+    if (!n.backendDOMNodeId) continue;
+    if (!name && role !== 'textbox' && role !== 'searchbox') continue;
+    idx += 1;
+    const item: { ref: string; role: string; name: string; backendNodeId?: number; value?: string } = {
+      ref: `@ax${idx}`,
+      role,
+      name,
+    };
+    if (typeof n.backendDOMNodeId === 'number') item.backendNodeId = n.backendDOMNodeId;
+    if (n.value?.value !== undefined && String(n.value.value).trim()) {
+      item.value = String(n.value.value).slice(0, 100);
+    }
+    nodes.push(item);
+  }
+  const tab = await chrome.tabs.get(target).catch(() => null);
+  return { url: tab?.url || '', title: tab?.title || '', nodeCount: nodes.length, nodes };
+}
+
+async function webmcpDiscover(payload: Record<string, unknown>): Promise<unknown> {
+  const tabId = payload.tabId as number | undefined;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (!target) throw new Error('No active tab');
+
+  const res = await chrome.scripting.executeScript({
+    target: { tabId: target },
+    world: 'MAIN',
+    func: () => {
+      const tools: Array<{ name: string; description?: string; source: 'modelContext' | 'declarative'; inputSchema?: unknown }> = [];
+      const nav = navigator as unknown as {
+        modelContext?: { listTools?: () => unknown; tools?: unknown };
+        modelContextTesting?: { listTools?: () => unknown };
+      };
+      const rawTools =
+        (typeof nav.modelContextTesting?.listTools === 'function' ? nav.modelContextTesting.listTools() : null) ||
+        (typeof nav.modelContext?.listTools === 'function' ? nav.modelContext.listTools() : null) ||
+        (Array.isArray(nav.modelContext?.tools) ? nav.modelContext.tools : null);
+
+      if (Array.isArray(rawTools)) {
+        for (const t of rawTools.slice(0, 30)) {
+          if (t && typeof t === 'object' && 'name' in t) {
+            const obj = t as { name: string; description?: string; inputSchema?: unknown };
+            tools.push({ name: String(obj.name), description: obj.description, source: 'modelContext', inputSchema: obj.inputSchema });
+          }
+        }
+      }
+
+      document.querySelectorAll('form[toolname], [toolname]').forEach((el) => {
+        if (tools.length >= 40) return;
+        const name = el.getAttribute('toolname');
+        if (!name) return;
+        const desc = el.getAttribute('tooldescription') || el.getAttribute('aria-label') || undefined;
+        tools.push({ name, description: desc, source: 'declarative' });
+      });
+
+      return { supported: Boolean(nav.modelContext || nav.modelContextTesting || tools.length > 0), count: tools.length, tools };
+    },
+  });
+  return res[0]?.result ?? { supported: false, count: 0, tools: [] };
+}
+
+async function webmcpCall(payload: Record<string, unknown>): Promise<unknown> {
+  const tabId = payload.tabId as number | undefined;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (!target) throw new Error('No active tab');
+  const toolName = String(payload.toolName || payload.name || '');
+  if (!toolName) throw new Error('toolName is required for WEBMCP_CALL');
+  const args = (payload.args && typeof payload.args === 'object' ? payload.args : {}) as Record<string, unknown>;
+
+  const res = await chrome.scripting.executeScript({
+    target: { tabId: target },
+    world: 'MAIN',
+    func: async (name: string, input: Record<string, unknown>) => {
+      const nav = navigator as unknown as {
+        modelContextTesting?: { executeTool?: (n: string, a: string) => Promise<unknown> };
+        modelContext?: { callTool?: (n: string, a: Record<string, unknown>) => Promise<unknown> };
+      };
+      if (typeof nav.modelContextTesting?.executeTool === 'function') {
+        const result = await nav.modelContextTesting.executeTool(name, JSON.stringify(input));
+        return { ok: true, source: 'modelContextTesting', result };
+      }
+      if (typeof nav.modelContext?.callTool === 'function') {
+        const result = await nav.modelContext.callTool(name, input);
+        return { ok: true, source: 'modelContext', result };
+      }
+      const form = document.querySelector(`form[toolname="${CSS.escape(name)}"]`) as HTMLFormElement | null;
+      if (form) {
+        for (const [k, v] of Object.entries(input)) {
+          const field = form.querySelector(`[name="${CSS.escape(k)}"]`) as HTMLInputElement | HTMLTextAreaElement | null;
+          if (field) {
+            field.value = String(v);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        }
+        form.requestSubmit();
+        return { ok: true, source: 'declarative', submitted: name };
+      }
+      throw new Error(`WebMCP tool not found on page: ${name}`);
+    },
+    args: [toolName, args],
+  });
+  return res[0]?.result;
+}
+
+async function extractStructured(payload: Record<string, unknown>): Promise<unknown> {
+  const tabId = payload.tabId as number | undefined;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (!target) throw new Error('No active tab');
+
+  const res = await chrome.scripting.executeScript({
+    target: { tabId: target },
+    func: () => {
+      const jsonLd: unknown[] = [];
+      document.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
+        if (jsonLd.length >= 5) return;
+        try {
+          jsonLd.push(JSON.parse(s.textContent || ''));
+        } catch {}
+      });
+      const openGraph: Record<string, string> = {};
+      document.querySelectorAll('meta[property^="og:"], meta[name^="twitter:"]').forEach((m) => {
+        const key = m.getAttribute('property') || m.getAttribute('name');
+        const val = m.getAttribute('content');
+        if (key && val) openGraph[key] = val.slice(0, 240);
+      });
+      const headings = Array.from(document.querySelectorAll('h1,h2,h3'))
+        .filter((h) => {
+          const r = h.getBoundingClientRect();
+          const cs = window.getComputedStyle(h);
+          return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+        })
+        .slice(0, 15)
+        .map((h) => ({ tag: h.tagName.toLowerCase(), text: (h.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120) }))
+        .filter((h) => h.text);
+      const media: Array<{ tag: string; src: string; alt?: string }> = [];
+      document.querySelectorAll('img[src], video[src], video source[src]').forEach((el) => {
+        if (media.length >= 20) return;
+        const src = (el as HTMLImageElement).currentSrc || el.getAttribute('src') || '';
+        if (!src || src.startsWith('data:image/svg')) return;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.width < 24 && r.height > 0 && r.height < 24) return;
+        media.push({
+          tag: el.tagName.toLowerCase(),
+          src: src.slice(0, 300),
+          alt: (el.getAttribute('alt') || '').slice(0, 80) || undefined,
+        });
+      });
+      return {
+        url: location.href,
+        title: document.title,
+        jsonLd,
+        openGraph,
+        headings,
+        media,
+        counts: {
+          links: document.querySelectorAll('a[href]').length,
+          tables: document.querySelectorAll('table').length,
+          forms: document.querySelectorAll('form').length,
+          images: document.querySelectorAll('img').length,
+        },
+      };
+    },
+  });
+  return res[0]?.result;
+}
+
+async function captureApi(payload: Record<string, unknown>): Promise<unknown> {
+  const tabId = payload.tabId as number | undefined;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (!target) throw new Error('No active tab');
+  const urlPattern = String(payload.urlPattern || payload.pattern || '');
+  if (!urlPattern) throw new Error('urlPattern is required for CAPTURE_API');
+  const timeoutMs = Math.min(Math.max(Number(payload.timeoutMs ?? 8000) || 8000, 500), 30000);
+
+  await cdpSession.sendCommand(target, 'Network.enable', {});
+  return new Promise((resolve) => {
+    let done = false;
+    const pendingRequests = new Map<string, { url: string; status: number; mimeType: string }>();
+
+    const cleanup = () => {
+      chrome.debugger.onEvent.removeListener(onNetEvent);
+      cdpSession.sendCommand(target, 'Network.disable', {}).catch(() => {});
+    };
+
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      cleanup();
+      resolve({ matched: false, timedOut: true, urlPattern });
+    }, timeoutMs);
+
+    const onNetEvent = async (
+      source: chrome.debugger.Debuggee,
+      method: string,
+      params?: Object
+    ) => {
+      const p = params as Record<string, unknown> | undefined;
+      if (done || source.tabId !== target || !p) return;
+      if (method === 'Network.responseReceived') {
+        const resp = p.response as { url?: string; status?: number; mimeType?: string } | undefined;
+        const reqId = String(p.requestId || '');
+        const url = resp?.url || '';
+        const mime = resp?.mimeType || '';
+        if (url.includes(urlPattern) && /json|javascript|text/i.test(mime)) {
+          pendingRequests.set(reqId, { url, status: resp?.status || 200, mimeType: mime });
+        }
+      } else if (method === 'Network.loadingFinished') {
+        const reqId = String(p.requestId || '');
+        const meta = pendingRequests.get(reqId);
+        if (!meta) return;
+        done = true;
+        clearTimeout(timer);
+        try {
+          const bodyRes = (await cdpSession.sendCommand(target, 'Network.getResponseBody', { requestId: reqId })) as {
+            body?: string;
+            base64Encoded?: boolean;
+          };
+          const rawBody = bodyRes?.body || '';
+          let body: unknown = rawBody;
+          if (!bodyRes?.base64Encoded && typeof rawBody === 'string') {
+            try {
+              body = JSON.parse(rawBody);
+            } catch {
+              body = rawBody.slice(0, 16000);
+            }
+          }
+          cleanup();
+          resolve({ matched: true, url: meta.url, status: meta.status, mimeType: meta.mimeType, body });
+        } catch (err) {
+          cleanup();
+          resolve({ matched: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    };
+
+    chrome.debugger.onEvent.addListener(onNetEvent);
   });
 }

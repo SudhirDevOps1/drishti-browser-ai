@@ -2,7 +2,7 @@
 
 > **Recommended (Zero-Clone Auto-Setup):** Run `pnpm setup:agent -- --client auto` (or pass `--client antigravity|gemini|opencode|claude|cursor|codex`) inside the Drishti repo root. It auto-generates `.drishti-token`, registers MCP, and installs the `drishti-browser-agent` skill automatically.
 
-## Google Antigravity (`~/.gemini/antigravity/mcp_config.json`)
+## Google Antigravity (`~/.gemini/config/mcp_config.json` or `~/.gemini/antigravity/mcp_config.json`)
 
 ```json
 {
@@ -12,7 +12,8 @@
       "args": ["<path-to-drishti-browser-ai>/apps/mcp-server/dist/index.js"],
       "env": {
         "BRIDGE_AUTH_TOKEN": "YOUR_64_CHARACTER_BRIDGE_TOKEN",
-        "BRIDGE_WS_URL": "ws://127.0.0.1:7483"
+        "BRIDGE_WS_URL": "ws://127.0.0.1:7483",
+        "DRISHTI_LAZY_TOOLS": "1"
       }
     }
   }

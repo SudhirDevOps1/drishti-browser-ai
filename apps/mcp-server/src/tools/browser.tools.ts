@@ -169,6 +169,71 @@ export const BROWSER_TOOLS = [
       required: [],
     },
   },
+  {
+    name: 'browser_axtree',
+    description:
+      'Returns a compact CDP Accessibility Tree (@axN refs with role, AccName, and backendNodeId) across Shadow DOM and SPAs with ~60% fewer tokens than full DOM snapshots.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        maxNodes: { type: 'number', description: 'Max semantic nodes to return (10-300). Default: 120.' },
+        depth: { type: 'number', description: 'Max AXTree depth (2-12). Default: 6.' },
+        tabId: { type: 'number', description: 'Target tab ID. Defaults to active tab.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'browser_webmcp_discover',
+    description:
+      'Discovers page-declared WebMCP tools (navigator.modelContext and declarative [toolname] forms) so agents can invoke native page actions in 1 call.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        tabId: { type: 'number', description: 'Target tab ID. Defaults to active tab.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'browser_webmcp_call',
+    description: 'Invokes a WebMCP tool discovered on the current page by toolName and JSON args.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        toolName: { type: 'string', description: 'WebMCP tool name to invoke.' },
+        args: { type: 'object', description: 'Arguments object for the WebMCP tool.' },
+        tabId: { type: 'number', description: 'Target tab ID. Defaults to active tab.' },
+      },
+      required: ['toolName'],
+    },
+  },
+  {
+    name: 'browser_extract_structured',
+    description:
+      'Extracts structured page metadata in 1 shot: JSON-LD, OpenGraph/Twitter tags, headings, media URLs (img/video), and element counts.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        tabId: { type: 'number', description: 'Target tab ID. Defaults to active tab.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'browser_capture_api',
+    description:
+      'Waits for and captures a matching XHR/Fetch JSON API response via CDP Network.getResponseBody (avoids brittle DOM scraping on SPAs).',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        urlPattern: { type: 'string', description: 'Substring of the target API URL to capture.' },
+        timeoutMs: { type: 'number', description: 'Max wait time in ms (500-30000). Default: 8000.' },
+        tabId: { type: 'number', description: 'Target tab ID. Defaults to active tab.' },
+      },
+      required: ['urlPattern'],
+    },
+  },
 ];
 
 // ─── Registration ────────────────────────────────────────────────────────────
@@ -278,6 +343,31 @@ export async function handleBrowserTool(name: string, args: unknown, bridge: Bri
       const params = BrowserGetPageInfoSchema.parse(args ?? {});
       const result = await bridge.sendCommand('GET_PAGE_INFO', params);
       return ok(result);
+    }
+
+    case 'browser_axtree': {
+      const p = (args ?? {}) as Record<string, unknown>;
+      return ok(await bridge.sendCommand('AXTREE', p));
+    }
+
+    case 'browser_webmcp_discover': {
+      const p = (args ?? {}) as Record<string, unknown>;
+      return ok(await bridge.sendCommand('WEBMCP_DISCOVER', p));
+    }
+
+    case 'browser_webmcp_call': {
+      const p = (args ?? {}) as Record<string, unknown>;
+      return ok(await bridge.sendCommand('WEBMCP_CALL', p));
+    }
+
+    case 'browser_extract_structured': {
+      const p = (args ?? {}) as Record<string, unknown>;
+      return ok(await bridge.sendCommand('EXTRACT_STRUCTURED', p));
+    }
+
+    case 'browser_capture_api': {
+      const p = (args ?? {}) as Record<string, unknown>;
+      return ok(await bridge.sendCommand('CAPTURE_API', p));
     }
 
     default:

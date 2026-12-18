@@ -22,6 +22,7 @@ const StepSchema = z.object({
     'links',
     'wait',
     'wait_for',
+    'wait_idle',
     'screenshot',
     'verify',
     'evaluate',
@@ -32,8 +33,16 @@ const StepSchema = z.object({
     'new_tab',
     'use_tab',
     'switch_tab',
+    'wait_download',
+    'download',
+    'axtree',
+    'webmcp_discover',
+    'webmcp_call',
+    'extract_structured',
+    'capture_api',
   ]),
   params: z.record(z.string(), z.unknown()).optional(),
+  saveAs: z.string().optional().describe('Optional variable name to store this step result for {{var}} interpolation in later steps.'),
 });
 
 const RunSchema = z.object({
@@ -60,6 +69,7 @@ const ACTION_MAP: Record<string, string> = {
   links: 'GET_LINKS',
   wait: 'WAIT',
   wait_for: 'WAIT_FOR',
+  wait_idle: 'WAIT_IDLE',
   screenshot: 'SCREENSHOT',
   verify: 'VERIFY_ACTION',
   evaluate: 'EVALUATE',
@@ -70,6 +80,13 @@ const ACTION_MAP: Record<string, string> = {
   new_tab: 'NEW_TAB',
   use_tab: 'USE_TAB',
   switch_tab: 'SWITCH_TAB',
+  wait_download: 'WAIT_DOWNLOAD',
+  download: 'DOWNLOAD_MEDIA',
+  axtree: 'AXTREE',
+  webmcp_discover: 'WEBMCP_DISCOVER',
+  webmcp_call: 'WEBMCP_CALL',
+  extract_structured: 'EXTRACT_STRUCTURED',
+  capture_api: 'CAPTURE_API',
 };
 
 export const COMPOSITE_TOOLS = [
@@ -101,6 +118,7 @@ export const COMPOSITE_TOOLS = [
                   'links',
                   'wait',
                   'wait_for',
+                  'wait_idle',
                   'screenshot',
                   'verify',
                   'evaluate',
@@ -111,6 +129,13 @@ export const COMPOSITE_TOOLS = [
                   'new_tab',
                   'use_tab',
                   'switch_tab',
+                  'wait_download',
+                  'download',
+                  'axtree',
+                  'webmcp_discover',
+                  'webmcp_call',
+                  'extract_structured',
+                  'capture_api',
                 ],
               },
               params: { type: 'object', description: 'Action parameters (url, selector, ref, text, ms, etc.).' },
@@ -161,6 +186,19 @@ export async function handleCompositeTool(
   const { steps, tabId, stopOnError = true, goal } = RunSchema.parse(args ?? {});
   const deadline = Date.now() + 30_000;
   const results: Array<{ step: number; action: string; ok: boolean; diff?: unknown; error?: string; ms: number }> = [];
+  const vars: Record<string, string> = {};
+  const interpolate = (val: unknown): unknown => {
+    if (typeof val === 'string') {
+      return val.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (_, k: string) => (k in vars ? vars[k] : `{{${k}}}`));
+    }
+    if (Array.isArray(val)) return val.map(interpolate);
+    if (val && typeof val === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val)) out[k] = interpolate(v);
+      return out;
+    }
+    return val;
+  };
   let prevUrl = '';
   let prevTitle = '';
 
@@ -169,9 +207,9 @@ export async function handleCompositeTool(
       results.push({ step: i + 1, action: steps[i].action, ok: false, error: 'browser_run: 30s deadline exceeded', ms: 0 });
       break;
     }
-    const { action, params = {} } = steps[i];
+    const { action, params = {}, saveAs } = steps[i];
     const bridgeAction = ACTION_MAP[action] ?? action.toUpperCase();
-    const resolvedParams = { ...params };
+    const resolvedParams = interpolate({ ...params }) as Record<string, unknown>;
     if (
       store &&
       prevUrl &&
@@ -192,6 +230,10 @@ export async function handleCompositeTool(
       const result = await bridge.sendCommand(bridgeAction, payload);
       const ms = Date.now() - t0;
       const r = (result && typeof result === 'object' ? result : {}) as Record<string, unknown>;
+      if (saveAs) {
+        const captured = r.value ?? r.url ?? r.filename ?? r.text ?? r.markdown ?? r.tabId ?? '';
+        vars[saveAs] = typeof captured === 'string' ? captured : JSON.stringify(captured);
+      }
       if (
         store &&
         prevUrl &&
@@ -205,7 +247,7 @@ export async function handleCompositeTool(
         } catch {}
       }
       const diff: Record<string, unknown> = { ok: true };
-      if (action === 'screenshot' && typeof r.base64 === 'string') {
+      if ((action === 'screenshot' || action === 'print_pdf') && typeof r.base64 === 'string') {
         const buf = Buffer.from(r.base64, 'base64');
         if (typeof resolvedParams.path === 'string' && resolvedParams.path.trim()) {
           const savedPath = path.resolve(resolvedParams.path);
@@ -213,7 +255,7 @@ export async function handleCompositeTool(
           writeFileSync(savedPath, buf);
           diff.path = savedPath;
         }
-        diff.format = r.format ?? 'png';
+        if (action === 'screenshot') diff.format = r.format ?? 'png';
         diff.sizeBytes = buf.length;
       } else {
         if (r.url && r.url !== prevUrl) {
@@ -232,7 +274,14 @@ export async function handleCompositeTool(
         if (Array.isArray(r.tables)) diff.tables = r.tables.slice(0, 5);
         if (Array.isArray(r.links)) diff.links = r.links.slice(0, 25);
         if (Array.isArray(r.elements)) diff.elementCount = r.elements.length;
+        if (Array.isArray(r.nodes)) diff.nodes = r.nodes.slice(0, 60);
+        if (Array.isArray(r.tools)) diff.tools = r.tools;
+        if (r.jsonLd || r.openGraph || r.media) diff.structured = { jsonLd: r.jsonLd, openGraph: r.openGraph, headings: r.headings, media: r.media, counts: r.counts };
+        if (r.matched !== undefined) diff.captured = r;
         if (r.clicked) diff.clicked = r.clicked;
+        if (r.filename) diff.filename = r.filename;
+        if (r.fileSize !== undefined) diff.fileSize = r.fileSize;
+        if (r.state) diff.state = r.state;
         if (r.verified !== undefined) diff.verified = r.verified;
         if (r.waited) diff.waited = r.waited;
       }
