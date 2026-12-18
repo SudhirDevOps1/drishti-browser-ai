@@ -493,8 +493,12 @@ export function SidePanelApp() {
         if (typeof res.speechRate === 'number') setSpeechRate(res.speechRate);
         if (res.intentMode === 'auto' || res.intentMode === 'chat' || res.intentMode === 'agent') {
           setIntentMode(res.intentMode);
-        }
-        if (res.activeWorkspaceTab === 'chat' || res.activeWorkspaceTab === 'task') {
+          if (res.intentMode === 'chat') setActiveWorkspaceTab('chat');
+          else if (res.intentMode === 'agent') setActiveWorkspaceTab('task');
+          else if (res.activeWorkspaceTab === 'chat' || res.activeWorkspaceTab === 'task') {
+            setActiveWorkspaceTab(res.activeWorkspaceTab);
+          }
+        } else if (res.activeWorkspaceTab === 'chat' || res.activeWorkspaceTab === 'task') {
           setActiveWorkspaceTab(res.activeWorkspaceTab);
         }
         if (Array.isArray(res.drishtiChatHistory)) {
@@ -695,11 +699,11 @@ export function SidePanelApp() {
     }
   };
 
-  const handleStart = (overridePrompt?: string) => {
+  const handleStart = (overridePrompt?: string, forceIntent?: 'chat' | 'agent') => {
     const promptText = (overridePrompt ?? taskPrompt).trim();
     if (!promptText || isRunning) return;
     const hasContext = attachedFiles.length > 0 || attachedTabIds.length > 0;
-    const resolvedIntent = intentMode === 'auto' ? detectTaskIntent(promptText, hasContext) : intentMode;
+    const resolvedIntent = forceIntent ?? (intentMode === 'auto' ? detectTaskIntent(promptText, hasContext) : intentMode);
 
     if (resolvedIntent === 'chat') {
       setActiveWorkspaceTab('chat');
@@ -1020,7 +1024,22 @@ export function SidePanelApp() {
             </div>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex items-center p-0.5 rounded-full bg-[#060a12] border border-slate-800">
+            <div className="inline-flex items-center p-0.5 rounded-full bg-[#060a12] border border-slate-800 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIntentMode('auto');
+                  chrome.storage.local.set({ intentMode: 'auto' });
+                }}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                  intentMode === 'auto'
+                    ? 'bg-cyan-600/90 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="AI automatically detects whether to Chat or run a Browser Task"
+              >
+                Auto
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1028,11 +1047,12 @@ export function SidePanelApp() {
                   setIntentMode('chat');
                   chrome.storage.local.set({ activeWorkspaceTab: 'chat', intentMode: 'chat' });
                 }}
-                className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
-                  activeWorkspaceTab === 'chat'
-                    ? 'bg-slate-800 text-white shadow'
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                  intentMode === 'chat'
+                    ? 'bg-emerald-600/90 text-white shadow'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
+                title="Lock to Chat mode (never auto-switches to Task)"
               >
                 Chat
               </button>
@@ -1040,20 +1060,25 @@ export function SidePanelApp() {
                 type="button"
                 onClick={() => {
                   setActiveWorkspaceTab('task');
-                  setIntentMode('auto');
-                  chrome.storage.local.set({ activeWorkspaceTab: 'task', intentMode: 'auto' });
+                  setIntentMode('agent');
+                  chrome.storage.local.set({ activeWorkspaceTab: 'task', intentMode: 'agent' });
                 }}
-                className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
-                  activeWorkspaceTab === 'task'
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                  intentMode === 'agent'
                     ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
+                title="Lock to Task mode (always runs Browser Automation)"
               >
                 Task
               </button>
             </div>
             <p className="text-[10px] text-slate-400 truncate">
-              {activeWorkspaceTab === 'chat' ? 'Chat, Code & Attached Tabs/Files' : 'Trusted CDP Browser Automation'}
+              {intentMode === 'auto'
+                ? 'Auto-Detect: Chat or Browser Task'
+                : intentMode === 'chat'
+                ? 'Chat Locked (Code, Tabs & Files)'
+                : 'Task Locked (Browser Automation)'}
             </p>
           </div>
 
@@ -1185,24 +1210,6 @@ export function SidePanelApp() {
                     </div>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = intentMode === 'auto' ? 'chat' : intentMode === 'chat' ? 'agent' : 'auto';
-                    setIntentMode(next);
-                    chrome.storage.local.set({ intentMode: next });
-                  }}
-                  className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase transition ${
-                    intentMode === 'chat'
-                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
-                      : intentMode === 'agent'
-                      ? 'bg-indigo-950/60 border-indigo-500/40 text-indigo-300'
-                      : 'bg-slate-800/80 border-slate-700/80 text-cyan-300'
-                  }`}
-                  title="Routing Mode: Auto-Detect / Force Chat / Force Browser Agent"
-                >
-                  {intentMode}
-                </button>
                 {activeTabId && (
                   <button
                     type="button"
@@ -1213,8 +1220,7 @@ export function SidePanelApp() {
                         setAttachedTabIds((prev) => [...prev, targetId].slice(0, 4));
                       }
                       setActiveWorkspaceTab('chat');
-                      setIntentMode('chat');
-                      handleStart('Is open tab ka clear summary aur key points batao');
+                      handleStart('Is open tab ka clear summary aur key points batao', 'chat');
                     }}
                     className="px-1.5 py-0.5 rounded border border-cyan-500/30 bg-cyan-950/40 text-[9px] font-bold text-cyan-300 hover:bg-cyan-900/40 disabled:opacity-40 transition"
                     title="Attach current tab & summarize immediately"

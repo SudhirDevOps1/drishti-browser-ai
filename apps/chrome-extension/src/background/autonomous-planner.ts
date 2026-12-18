@@ -490,7 +490,10 @@ export async function runChatTurn(
   }
   const imageAttachments: ChatAttachmentInput[] = [];
   for (const att of input.attachments || []) {
-    if (att.dataUrl && att.mimeType.startsWith('image/')) {
+    if (
+      att.dataUrl &&
+      (att.mimeType.startsWith('image/') || (config.provider === 'gemini' && att.mimeType === 'application/pdf'))
+    ) {
       imageAttachments.push(att);
     } else if (att.textContent) {
       contextBlocks.push(`[Attached File: ${att.name}]\n${att.textContent.slice(0, 12000)}`);
