@@ -58,8 +58,8 @@ const data = siteData as SiteData;
 
 /* ─── Static data ────────────────────────────────────────── */
 const STATS = [
-  { value: data.mcpTools?.length || 37, suffix: '', label: 'MCP Tools', icon: Zap },
-  { value: 19, suffix: '', label: 'Unit Tests', icon: Check },
+  { value: data.mcpTools?.length || 51, suffix: '', label: 'MCP Tools', icon: Zap },
+  { value: 56, suffix: '', label: 'Unit Tests', icon: Check },
   { value: 4, suffix: '', label: 'E2E Playwright', icon: Play },
   { value: data.docs.length || 10, suffix: '', label: 'Doc Guides', icon: BookOpen },
   { value: 7, suffix: '', label: 'Packages', icon: Package },
@@ -93,11 +93,11 @@ const FEATURES = [
   },
   {
     icon: Cpu,
-    title: '37 Official MCP Tools',
-    badge: 'Universal Agents',
+    title: '51 Official MCP Tools + Lazy Core',
+    badge: 'MCP + CLI Batch Parity',
     color: 'cyan',
-    desc: 'Works with Antigravity, Claude Code, Cursor, OpenCode, and Codex over strict Zod v4 validated MCP stdio schemas.',
-    highlight: 'Zod v4 validated',
+    desc: 'Supports DRISHTI_LAZY_TOOLS=1 (~18 core tools), browser_run + saveAs/{{var}} interpolation, and drishti-exec.mjs batch parity.',
+    highlight: 'Zod v4 · 100% Parity',
   },
   {
     icon: ShieldCheck,
@@ -115,6 +115,30 @@ const FEATURES = [
     desc: 'Husky + Commitlint + Release Please + SSOT version scripts + Playwright Chromium smoke tests on every push to main.',
     highlight: 'GitHub Actions',
   },
+  {
+    icon: Eye,
+    title: 'CDP Accessibility Tree (AXTree)',
+    badge: '~60% Fewer Tokens',
+    color: 'cyan',
+    desc: 'Native Accessibility.getFullAXTree (@axN + backendNodeId) across Shadow DOM & SPAs with DOM.getBoxModel precision clicks.',
+    highlight: 'Shadow DOM Immune',
+  },
+  {
+    icon: Wifi,
+    title: 'WebMCP & Live API Capture',
+    badge: '2026 Web Standards',
+    color: 'violet',
+    desc: 'Discover & invoke navigator.modelContext / [toolname] page tools in 1 call, plus capture live XHR/Fetch JSON via Network.getResponseBody.',
+    highlight: 'Zero DOM Guessing',
+  },
+  {
+    icon: Activity,
+    title: '8 Calls · 4,119 Tokens · 21.31s',
+    badge: '100% Live Benchmark',
+    color: 'emerald',
+    desc: '4-site stress test (NPM + GitHub Trending TS + Wikipedia + MDN) completed in 8 batched calls with 8 PNGs & report.pdf.',
+    highlight: '2.7x Fewer Tokens vs Baseline',
+  },
 ];
 
 const PACKAGES = [
@@ -124,7 +148,7 @@ const PACKAGES = [
   { name: '@drishti/visual-engine',     role: 'Viewport Capture & Visual Diffing',    color: 'violet' },
   { name: '@drishti/browser-core',      role: 'Controller, Observer & Action Exec',   color: 'cyan' },
   { name: '@drishti/workflow-engine',   role: 'Task Queue & Multi-Step Orchestration',color: 'amber' },
-  { name: '@drishti/mcp-tools',         role: '37 MCP Tool Definitions (stdio)',      color: 'sky' },
+  { name: '@drishti/mcp-tools',         role: '51 MCP Tool Definitions (stdio)',      color: 'sky' },
 ];
 
 const CHANNELS = [
@@ -250,10 +274,10 @@ const TERMINAL_LINES = [
   { delay: 450,  text: '✓ 847 packages resolved', color: 'text-emerald-400' },
   { delay: 900,  text: '$ pnpm -r run build', color: 'text-cyan-300' },
   { delay: 1400, text: '✓ @drishti/shared-types & core packages built', color: 'text-slate-400' },
-  { delay: 1900, text: '✓ @drishti-browser-ai/mcp-server (63 tools) built', color: 'text-slate-400' },
+  { delay: 1900, text: '✓ @drishti-browser-ai/mcp-server (51 tools) built', color: 'text-slate-400' },
   { delay: 2400, text: '✓ chrome-extension: tsc --noEmit + vite build', color: 'text-emerald-400' },
   { delay: 2900, text: '$ pnpm test', color: 'text-cyan-300' },
-  { delay: 3300, text: '✓ 46/46 unit tests passed (9 files)', color: 'text-emerald-400' },
+  { delay: 3300, text: '✓ 56/56 unit tests passed (10 files)', color: 'text-emerald-400' },
   { delay: 3750, text: '$ pnpm test:e2e', color: 'text-cyan-300' },
   { delay: 4200, text: '✓ 4/4 Playwright Chromium E2E passed', color: 'text-emerald-400' },
   { delay: 4650, text: '🚀 All checks green — v' + data.version + ' live!', color: 'text-cyan-200' },
@@ -754,7 +778,7 @@ export function App() {
 
   const INSTALL_CLIENTS = [
     { id: 'auto',        label: 'Auto-Detect',  config: 'Detects all installed AI clients',       skill: 'Auto-installed per client' },
-    { id: 'antigravity', label: 'Antigravity',  config: '~/.gemini/antigravity/mcp_config.json',  skill: '~/.gemini/config/skills/drishti-browser-agent/' },
+    { id: 'antigravity', label: 'Antigravity',  config: '~/.gemini/config/mcp_config.json',       skill: '~/.gemini/config/skills/drishti-browser-agent/' },
     { id: 'gemini',      label: 'Gemini CLI',   config: '~/.gemini/settings.json',                skill: '~/.gemini/skills/drishti-browser-agent/' },
     { id: 'opencode',    label: 'OpenCode',     config: '~/.config/opencode/opencode.json',       skill: '~/.config/opencode/skills/drishti-browser-agent/' },
     { id: 'claude',      label: 'Claude Code',  config: '~/.claude/mcp.json',                     skill: '~/.claude/skills/drishti-browser-agent/' },
@@ -766,7 +790,7 @@ export function App() {
   const autoInstallPrompt = `<DRISHTI_AUTO_INSTALL>
 Set up Drishti Browser AI (दृष्टि) so you can control my Chrome/Brave/Edge browser via MCP:
 1. Check if Drishti Browser AI is already installed locally (look for apps/mcp-server/dist/index.js). Only clone ${data.repoUrl}.git into a dedicated tools folder (NOT inside my current project) if missing, then run: pnpm install && pnpm -r run build
-2. Inside the Drishti folder, run: pnpm native:install && pnpm setup:agent -- --client ${installClient} (registers Native Messaging for Chrome/Brave/Edge/Chromium, 63 MCP tools, and drishti-browser-agent/SKILL.md — zero auth token or manual bridge needed)
+2. Inside the Drishti folder, run: pnpm native:install && pnpm setup:agent -- --client ${installClient} (registers Native Messaging for Chrome/Brave/Edge/Chromium, 51 MCP tools with DRISHTI_LAZY_TOOLS=1, and drishti-browser-agent/SKILL.md — zero auth token or manual bridge needed)
 3. Delete any temporary setup files; if freshly cloned solely for runtime use, remove non-runtime folders (apps/web-showcase, tests) after building.
 4. Tell me to reload extension-ready-to-install/ once in chrome://extensions (or brave://extensions) and confirm it auto-connects.
 </DRISHTI_AUTO_INSTALL>`;

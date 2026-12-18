@@ -21,7 +21,7 @@ const INITIAL_STATE: HeroSceneState = {
   submitting: false,
   verified: false,
   hudText: 'IDLE · Awaiting MCP command',
-  telemetry: 'ws://127.0.0.1:7483 · READY',
+  telemetry: '\\\\.\\pipe\\drishti-bridge · READY',
 };
 
 const POSTER_STATE: HeroSceneState = {
