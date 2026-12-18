@@ -17,7 +17,7 @@
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-v2024--11--05-00E5FF?style=flat-square" alt="MCP Protocol" /></a>
   <a href="https://developer.chrome.com/docs/extensions/mv3/intro/"><img src="https://img.shields.io/badge/Chrome%20%26%20Brave-Manifest_V3-625BFF?style=flat-square" alt="Chrome MV3" /></a>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-Strict_v5.7-3178C6?style=flat-square" alt="TypeScript Strict" /></a>
-  <a href="https://vitest.dev/"><img src="https://img.shields.io/badge/Vitest-46%2F46_Passing-10B981?style=flat-square" alt="Vitest" /></a>
+  <a href="https://vitest.dev/"><img src="https://img.shields.io/badge/Vitest-56%2F56_Passing-10B981?style=flat-square" alt="Vitest" /></a>
   <a href="https://playwright.dev/"><img src="https://img.shields.io/badge/Playwright_E2E-4%2F4_Passing-10B981?style=flat-square" alt="Playwright E2E" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-625BFF?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -25,7 +25,7 @@
 <p align="center">
   <a href="https://sudhirdevops1.github.io/drishti-browser-ai/">Live Website</a> •
   <a href="#installation--setup">Installation</a> •
-  <a href="#mcp-tools-catalog-68-tools">68 MCP Tools</a> •
+  <a href="#mcp-tools-catalog-51-tools">51 MCP Tools</a> •
   <a href="#security--privacy-architecture">Security</a> •
   <a href="docs/windows-install.md">Windows Guide</a> •
   <a href="docs/troubleshooting.md">Troubleshooting</a>
@@ -68,7 +68,11 @@ Unlike headless browser scrapers that lose your logged-in sessions or operate in
 | **Self-Healing Selectors & SQLite Cache** | Implemented | Fuzzy matching (`label[for]`, `aria-label`, `placeholder`, `:has-text`) + `node:sqlite` learned-selector persistence. |
 | **Silent & OS-Assisted Downloads** | Implemented | `chrome.downloads` `saveAs: false` routing to `drishti-downloads/` + optional `scripts/auto_save.py` Win32 `#32770` confirmer. |
 | **Live Console & Network Telemetry** | Implemented | MAIN-world hooks stream `console.error` and `4xx`/`5xx` `fetch`/`XHR` failures to the Sidepanel drawer. |
-| **Bilingual Voice Commands (`EN`/`HI`)** | Experimental | Web Speech API (`en-IN` / `hi-IN`) voice input and repeatable 1-click macro chips in `chrome.storage.local`. |
+| **Bilingual Voice + Gemini Native TTS** | Implemented | Web Speech API (`en-IN` / `hi-IN`) live mic + Gemini Native TTS (`Google हिन्दी` / `chrome.tts` fallback), `speechRate` control, and hands-free auto-run voice loop. |
+| **Chat & Task Workspace (`Auto \| Chat \| Task`)** | Implemented | 3-way mode lock (`Auto` intent detection, `Chat` lock, `Task` lock), Drag-and-Drop files, Attach Open Tabs, `file://` & PDF Vision/Native PDF fallback, `Summarize Tab`, Code Syntax Highlighting, and Export Chat `.md`. |
+| **Multi-Provider Brain & AES-GCM Vault** | Implemented | Built-in autonomous planner & chat supporting Gemini, Groq, Mistral, Cohere, OpenAI/Custom, and Local Ollama with Auto-Detect Models, Test Connection, Vision toggle, and PBKDF2 + AES-GCM encrypted key storage. |
+| **Continuous Replay & Lifetime Telemetry** | Implemented | Rolling 5-run widescreen video replay (`.webm` export + cursor trails) and permanent lifetime token/time-saved ledger backed by `unlimitedStorage`. |
+| **Hybrid Coordinator + BYOK Subagent** | Implemented | Combine `drishti-exec.mjs run "<goal>"` autonomous subagent tasks with `browser_run` / `drishti-exec.mjs batch` deterministic steps and final-only `close_created_tabs` cleanup. |
 
 ---
 

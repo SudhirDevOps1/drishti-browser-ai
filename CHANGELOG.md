@@ -5,6 +5,10 @@
 
 ### 🚀 Features & Capabilities
 
+* **chat-workspace:** add ChatGPT-grade Chat & Task workspace with 3-way `Auto | Chat | Task` lock, Drag-and-Drop files, Attach Open Tabs, `file://` & PDF Vision/Native PDF fallback, `Summarize Tab`, syntax-highlighted `MarkdownCodeView` (Copy / Download / HTML Preview), and `.md` chat export
+* **voice-tts:** add Gemini Native TTS (`synthesizeGeminiSpeech`) with `Google हिन्दी` / `chrome.tts` fallback, `speechRate` control, and hands-free Auto-Run voice loop
+* **ai-brain:** add Multi-Provider Autonomous Brain (Gemini, Groq, Mistral, Cohere, OpenAI/Custom, Ollama) with Auto-Detect Models, live Test Connection, PBKDF2 + AES-GCM encrypted Secret Vault, and Hybrid BYOK Subagent (`drishti-exec.mjs run`)
+* **replay-telemetry:** add continuous Session Replay `.webm` video export (last 5 runs) and permanent Lifetime Telemetry Ledger (`unlimitedStorage`)
 * **branding:** add Drishti SVG brand suite, R1-R5 visual fixes, and v0.1.2 docs ([7ac5777](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/7ac5777e346546a9044ec367eaf5f1175a089803))
 * **bridge:** add zero-dep Python Win32 auto_save.py for Save As dialogs ([7b65a25](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/7b65a25e326b4414e8f0a78be3d236bfc0582503))
 * **core:** add bridge reconnect, SQLite workflow cache, silent downloads & zero-clone setup ([ee55104](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/ee551041c2b0fd81bd3c52985a831b5e9b7a081f))

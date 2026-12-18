@@ -77,11 +77,11 @@ const FEATURES = [
   },
   {
     icon: Mic,
-    title: 'Voice Commands & Macros',
-    badge: 'EN / HI Support',
+    title: 'Bilingual Voice + Gemini Native TTS',
+    badge: 'EN / HI Hands-Free',
     color: 'violet',
-    desc: 'Speak missions in English or Hindi in the Control Deck. Save reusable 1-click macro chips locally — no cloud dependency.',
-    highlight: 'Web Speech API',
+    desc: 'Speak missions in English or Hindi with Auto-Run voice loop, Gemini Native TTS (Google हिन्दी fallback), and adjustable speech rate.',
+    highlight: 'Gemini TTS + Web Speech',
   },
   {
     icon: Terminal,
@@ -138,6 +138,22 @@ const FEATURES = [
     color: 'emerald',
     desc: '4-site stress test (NPM + GitHub Trending TS + Wikipedia + MDN) completed in 8 batched calls with 8 PNGs & report.pdf.',
     highlight: '2.7x Fewer Tokens vs Baseline',
+  },
+  {
+    icon: Sparkles,
+    title: 'Autonomous Chat & Task Workspace',
+    badge: 'Auto | Chat | Task',
+    color: 'cyan',
+    desc: '3-way mode lock, Drag-and-Drop files, Attach Open Tabs with file:// & PDF Vision fallback, Summarize Tab, syntax-highlighted code preview, and .md export.',
+    highlight: 'Chat + CDP Automation',
+  },
+  {
+    icon: Lock,
+    title: 'Multi-Provider Brain & AES-GCM Vault',
+    badge: '6 Providers + BYOK',
+    color: 'violet',
+    desc: 'Supports Gemini, Groq, Mistral, Cohere, OpenAI/Custom, and Local Ollama with Auto-Detect Models, Test Connection, and PBKDF2 + AES-GCM encrypted key storage.',
+    highlight: 'Zero Plaintext Keys',
   },
 ];
 
