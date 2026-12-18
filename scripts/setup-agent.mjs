@@ -65,17 +65,49 @@ function writeJsonSafe(filePath, data, dryRun) {
 function installSkill(targetDir, dryRun) {
   const skillContent = `---
 name: drishti-browser-agent
-description: Autonomous Chrome/Brave browser controller via Drishti Browser AI MCP. Prefer browser_run, workflow_match/browser_task, browser_observe, and @eN refs over screenshots after every click.
+description: >-
+  Production-grade autonomous browser controller for the user's live Chrome and Brave browser via Drishti Browser AI (दृष्टि). Use whenever the user asks to browse websites, open URLs, search, play media, click buttons, fill forms, download generated assets (e.g. Google Flow), extract data/tables, inspect tabs, or automate web tasks. Supports both Drishti MCP tools (browser_run, browser_click, browser_wait_download) and the unified CLI runner (drishti-exec.mjs).
 ---
 
-# Drishti Browser AI — Agent Protocol (v0.1.3, 63 MCP Tools)
+# Drishti Browser AI — Agent Protocol (v0.1.3, 51 MCP Tools)
 
-1. **Zero-Token Native Pipe**: Connects automatically via Native Messaging (\`com.drishti.bridge\`) + Named Pipe (\`\\\\.\\pipe\\drishti-bridge\`) across Chrome, Brave, Edge, and Chromium (WebSocket \`ws://127.0.0.1:7483\` is automatic fallback).
-2. **Check SQLite Workflow Cache First**: Call \`workflow_match({ query })\` or \`browser_task({ goal })\` before planning clicks from scratch.
-3. **Use \`browser_run({ steps, goal })\` for Multi-Step Flows**: Batch \`navigate\`, \`wait_for\`, \`click\`, \`type\`, \`extract\`, \`tables\`, and \`verify\` in one call (compact diffs, 30s budget, auto-cached on success).
-4. **Avoid Redundant Screenshots**: Use \`browser_observe()\`, \`browser_snapshot()\` (\`@eN\` refs), \`browser_read()\`, \`browser_grep()\`, and \`browser_evaluate()\` instead of \`browser_screenshot()\` after every click. Passing \`path\` to \`browser_screenshot({ path })\` saves to disk and returns compact JSON (~50 tokens, no inline base64 unless \`inline: true\`); use \`browser_print_pdf({ path })\` for PDFs.
-5. **Tab Isolation, Bridge Power & Human Handoff**: \`browser_new_tab\` returns \`tabId\` and waits for initial load; pin your target tab with \`browser_use_tab({ tabId })\`. Respect **AI: PAUSED** and **Turn OFF** bridge switches. Use \`browser_download()\`, \`browser_confirm()\`, \`browser_request_human_help({ kind, reason })\`, and \`browser_audit({ tool, outcome, since, limit })\`.
-6. **Fast Typing & Known Limits**: Use \`browser_fill()\` or \`browser_type()\`. Never script \`chrome://\` URLs or solve CAPTCHAs; \`browser_batch_compare\` is capped at 3 URLs.
+## 1. Transport, Health & Parity
+- **Zero-Token Native Pipe**: Connects automatically via Native Messaging (\`com.drishti.bridge\`) + Named Pipe (\`\\\\.\\pipe\\drishti-bridge\`) across Chrome, Brave, Edge, and Chromium (WebSocket \`ws://127.0.0.1:7483\` is automatic fallback).
+- **1-Command Health Check**:
+  \`\`\`powershell
+  node "d:\\coding project\\chrome extension\\scripts\\drishti-exec.mjs" doctor --pretty
+  \`\`\`
+- **MCP Mode (Preferred when available, \`DRISHTI_LAZY_TOOLS=1\`)**: Use \`browser_run({ steps, goal })\` to batch \`new_tab\`, \`navigate\`, \`wait_idle\`, \`wait_for\`, \`click\`, \`type\`, \`scroll_into_view\`, \`axtree\`, \`extract_structured\`, \`capture_api\`, \`webmcp_discover\`, \`webmcp_call\`, \`evaluate\`, \`read\`, \`grep\`, \`wait_download\`, \`screenshot({ path })\`, and \`print_pdf({ path })\` in 1 call.
+- **CLI Mode Parity (Zero Scratch Scripts)**: NEVER write one-off \`.mjs\`/\`.js\` browser scripts. Use \`drishti-exec.mjs batch "@steps.json"\` (PowerShell-safe, compact single-line JSON output by default):
+  \`\`\`powershell
+  node "d:\\coding project\\chrome extension\\scripts\\drishti-exec.mjs" batch "@steps.json"
+  \`\`\`
+
+## 2. Variable Interpolation (\`saveAs\` + \`{{var}}\`) & SPA Waiting
+- Any step in \`browser_run\` or \`drishti-exec.mjs batch\` can set \`"saveAs": "varName"\` (captures \`value ?? url ?? filename ?? text ?? markdown ?? tabId\`) and reuse \`"{{varName}}"\` in later steps (\`navigate\`, \`download\`, \`type\`, etc.) with **zero extra LLM round-trips**.
+- Prefer \`wait_idle\` (\`quietMs: 350, timeoutMs: 5000\`) over blind \`wait({ ms: 2000 })\` on React/Next.js/Flow SPAs.
+
+## 3. Next-Gen Standout Tools (Token-Minimal & 99% Reliable)
+| Capability | MCP Tool / \`browser_run\` Step | CLI Command | Best For |
+|---|---|---|---|
+| **CDP AXTree** | \`browser_axtree\` / \`axtree\` | \`axtree [maxNodes]\` | \`@axN\` + \`backendNodeId\` across Shadow DOM & SPAs (~60% fewer tokens); click via \`click({ backendNodeId })\` |
+| **Smart Extractor** | \`browser_extract_structured\` / \`extract_structured\` | \`extract_structured\` | 1-shot \`jsonLd\`, \`openGraph\`, visible \`headings\`, and \`<img>\`/\`<video>\` URLs |
+| **Live API Capture** | \`browser_capture_api\` / \`capture_api\` | \`capture_api <pattern> [ms]\` | Intercept XHR/Fetch JSON via \`Network.getResponseBody\` without DOM scraping |
+| **WebMCP** | \`browser_webmcp_discover\` / \`browser_webmcp_call\` | \`webmcp_discover\` / \`webmcp_call <name> [json]\` | Discover & invoke native \`navigator.modelContext\` / \`[toolname]\` page tools in 1 call |
+
+## 2. Asynchronous Downloads (Google Flow, Export, Media)
+- Never assume a download failed right after clicking a \`Download\` button — browsers fetch/encode assets into \`.tmp\` files for 2–8 seconds.
+- **Always** follow a download click with \`browser_wait_download({ timeoutMs: 15000 })\` (MCP) or:
+  \`\`\`powershell
+  node "d:\\coding project\\chrome extension\\scripts\\drishti-exec.mjs" wait_download 15000
+  \`\`\`
+- For direct media URLs, use \`browser_download({ url, filename })\` or \`drishti-exec.mjs download <url> [filename]\`.
+
+## 3. Token-Efficient Inspection & Reliability
+- Prefer \`browser_axtree()\` (CDP Accessibility Tree \`@axN\` + \`backendNodeId\`, ~60% fewer tokens), \`browser_extract_structured()\` (1-shot JSON-LD/OG/media), \`browser_webmcp_discover()\` / \`browser_webmcp_call()\`, \`browser_capture_api({ urlPattern })\`, \`browser_snapshot()\` (\`visibleOnly\` \`@eN\` refs), \`browser_read({ selector, maxChars })\`, and \`browser_grep({ pattern })\` over full-page dumps or repeated screenshots.
+- Pass \`path\` to \`browser_screenshot({ path })\` (or inside \`browser_run\` \`screenshot\` step) to write PNG directly to disk with compact \`{ ok, path, sizeBytes }\` output; use \`browser_print_pdf({ path })\` or \`drishti-exec.mjs print_pdf out.pdf\` for PDFs.
+- Use \`browser_use_tab({ tabId })\` / \`drishti-exec.mjs use_tab <tabId>\` to pin a target tab, and check \`status\` for \`lockedTabId\`, **AI: PAUSED**, or **Turn OFF** bridge state.
+- Never script \`chrome://\` URLs, bypass CAPTCHAs, or commit \`.drishti-token\`. Use \`browser_request_human_help({ kind, reason })\` for logins/payments/2FA and \`browser_audit({ tool, outcome, since, limit })\` for diagnostics.
 `;
   if (!dryRun) {
     fs.mkdirSync(targetDir, { recursive: true });
@@ -124,15 +156,18 @@ export function runSetup(options = {}) {
     return false;
   };
 
-  // 1. Google Antigravity (~/.gemini/antigravity/mcp_config.json + skill)
+  // 1. Google Antigravity (~/.gemini/config/mcp_config.json or ~/.gemini/antigravity/mcp_config.json + skill)
   if (want('antigravity', path.join(home, '.gemini', 'antigravity'))) {
-    const agyPath = path.join(home, '.gemini', 'antigravity', 'mcp_config.json');
+    const configDir = path.join(home, '.gemini', 'config');
+    const agyPath = fs.existsSync(configDir)
+      ? path.join(configDir, 'mcp_config.json')
+      : path.join(home, '.gemini', 'antigravity', 'mcp_config.json');
     const agy = readJsonSafe(agyPath);
     agy.mcpServers = agy.mcpServers || {};
     agy.mcpServers['drishti-browser-ai'] = {
       command: 'node',
       args: [mcpEntry],
-      env: { BRIDGE_AUTH_TOKEN: token, BRIDGE_WS_URL: wsUrl },
+      env: { BRIDGE_AUTH_TOKEN: token, BRIDGE_WS_URL: wsUrl, DRISHTI_LAZY_TOOLS: '1' },
     };
     writeJsonSafe(agyPath, agy, dryRun);
     installSkill(path.join(home, '.gemini', 'config', 'skills', 'drishti-browser-agent'), dryRun);

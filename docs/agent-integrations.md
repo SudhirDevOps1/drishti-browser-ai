@@ -8,14 +8,17 @@ Comprehensive connection instructions for every major AI coding agent and MCP ap
 
 ---
 
-## 1. Google Antigravity (`~/.gemini/antigravity/mcp_config.json`)
+## 1. Google Antigravity (`~/.gemini/config/mcp_config.json` or `~/.gemini/antigravity/mcp_config.json`)
 
 ```json
 {
   "mcpServers": {
     "drishti-browser-ai": {
       "command": "node",
-      "args": ["<path-to-drishti-browser-ai>/apps/mcp-server/dist/index.js"]
+      "args": ["<path-to-drishti-browser-ai>/apps/mcp-server/dist/index.js"],
+      "env": {
+        "DRISHTI_LAZY_TOOLS": "1"
+      }
     }
   }
 }

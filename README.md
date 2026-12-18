@@ -25,7 +25,7 @@
 <p align="center">
   <a href="https://sudhirdevops1.github.io/drishti-browser-ai/">Live Website</a> •
   <a href="#installation--setup">Installation</a> •
-  <a href="#mcp-tools-catalog-63-tools">63 MCP Tools</a> •
+  <a href="#mcp-tools-catalog-51-tools">51 MCP Tools</a> •
   <a href="#security--privacy-architecture">Security</a> •
   <a href="docs/windows-install.md">Windows Guide</a> •
   <a href="docs/troubleshooting.md">Troubleshooting</a>
@@ -92,9 +92,9 @@ graph TD
   end
 
   subgraph MCP_GATEWAY ["MCP Server (apps/mcp-server)"]
-    MS["63 MCP Tools (@modelcontextprotocol/sdk + Zod)"]
+    MS["51 MCP Tools (@modelcontextprotocol/sdk + Zod)"]
     SQL["node:sqlite Memory & Selector Cache"]
-    CLI["scripts/drishti-exec.mjs"]
+    CLI["scripts/drishti-exec.mjs (CLI + batch)"]
   end
 
   subgraph WS_BRIDGE ["Local Bridge (apps/local-bridge)"]
@@ -126,7 +126,7 @@ graph TD
 
 ---
 
-## MCP Tools Catalog (63 Tools)
+## MCP Tools Catalog (51 Tools)
 
 Registered tool definitions live in `apps/mcp-server/src/tools/index.ts`; parameter schemas and examples are documented in [docs/mcp-tools-reference.md](docs/mcp-tools-reference.md).
 
@@ -156,7 +156,7 @@ Set up Drishti Browser AI (दृष्टि) for me so you can control my Chro
    - Only clone https://github.com/SudhirDevOps1/drishti-browser-ai.git into a dedicated tools folder (NOT inside my current project) if it is not installed yet, then run `pnpm install && pnpm -r run build`.
 2. Inside the Drishti folder, run `pnpm native:install && pnpm setup:agent -- --client <your_client>` (or `auto`):
    - Registers Native Messaging (`com.drishti.bridge`) for Chrome, Brave, Edge & Chromium (no manual `pnpm bridge:start` or token copy-paste needed).
-   - Registers `drishti-browser-ai` (63 MCP tools; supports `DRISHTI_LAZY_TOOLS=1`) in that AI client's MCP config.
+   - Registers `drishti-browser-ai` (51 MCP tools; `DRISHTI_LAZY_TOOLS=1` enabled by default for ~18 core tools + `browser_tools` discovery) in that AI client's MCP config.
    - Installs `drishti-browser-agent/SKILL.md` into that client's skills directory.
 3. Clean up any temporary setup files; if freshly cloned solely for runtime use, remove non-runtime folders (`apps/web-showcase`, `tests`) after building.
 4. Tell me to reload `extension-ready-to-install/` once in `chrome://extensions/` (or `brave://extensions/`) and verify it auto-connects.
