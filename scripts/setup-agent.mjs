@@ -79,7 +79,7 @@ description: >-
   Production-grade autonomous browser controller for the user's live Chrome and Brave browser via Drishti Browser AI (दृष्टि). Use whenever the user asks to browse websites, open URLs, search, play media, click buttons, fill forms, download generated assets (e.g. Google Flow), extract data/tables, inspect tabs, or automate web tasks. Supports both Drishti MCP tools (browser_run, browser_click, browser_wait_download) and the unified CLI runner (drishti-exec.mjs).
 ---
 
-# Drishti Browser AI — Agent Protocol (v0.1.3, 51 MCP Tools)
+# Drishti Browser AI — Agent Protocol (v0.1.3, 52 MCP Tools)
 
 ## 1. Transport, Health & Parity
 - **Zero-Token Native Pipe**: Connects automatically via Native Messaging (\`com.drishti.bridge\`) + Named Pipe (\`\\\\.\\pipe\\drishti-bridge\`) across Chrome, Brave, Edge, and Chromium (WebSocket \`ws://127.0.0.1:7483\` is automatic fallback).
@@ -87,7 +87,7 @@ description: >-
   \`\`\`powershell
   node "d:\\coding project\\chrome extension\\scripts\\drishti-exec.mjs" doctor --pretty
   \`\`\`
-- **MCP Mode (Preferred when available, \`DRISHTI_LAZY_TOOLS=1\`)**: Use \`browser_run({ steps, goal })\` to batch \`new_tab\`, \`navigate\`, \`wait_idle\`, \`wait_for\`, \`click\`, \`type\`, \`scroll_into_view\`, \`axtree\`, \`extract_structured\`, \`capture_api\`, \`webmcp_discover\`, \`webmcp_call\`, \`evaluate\`, \`read\`, \`grep\`, \`wait_download\`, \`screenshot({ path })\`, and \`print_pdf({ path })\` in 1 call.
+- **MCP Mode (Preferred when available, \`DRISHTI_LAZY_TOOLS=1\`)**: Use \`browser_run({ steps, goal })\` to batch \`replay_start\`, \`new_tab\`, \`navigate\`, \`wait_idle\`, \`wait_for\`, \`click\`, \`type\`, \`scroll_into_view\`, \`axtree\`, \`extract_structured\`, \`capture_api\`, \`webmcp_discover\`, \`webmcp_call\`, \`evaluate\`, \`read\`, \`grep\`, \`wait_download\`, \`screenshot({ path })\`, \`print_pdf({ path })\`, \`replay_flush\`, and \`close_created_tabs\` in 1 call.
 - **CLI Mode Parity (Zero Scratch Scripts)**: NEVER write one-off \`.mjs\`/\`.js\` browser scripts. Use \`drishti-exec.mjs batch "@steps.json"\` (PowerShell-safe, compact single-line JSON output by default):
   \`\`\`powershell
   node "d:\\coding project\\chrome extension\\scripts\\drishti-exec.mjs" batch "@steps.json"
@@ -116,7 +116,8 @@ description: >-
 ## 3. Token-Efficient Inspection & Reliability
 - Prefer \`browser_axtree()\` (CDP Accessibility Tree \`@axN\` + \`backendNodeId\`, ~60% fewer tokens), \`browser_extract_structured()\` (1-shot JSON-LD/OG/media), \`browser_webmcp_discover()\` / \`browser_webmcp_call()\`, \`browser_capture_api({ urlPattern })\`, \`browser_snapshot()\` (\`visibleOnly\` \`@eN\` refs), \`browser_read({ selector, maxChars })\`, and \`browser_grep({ pattern })\` over full-page dumps or repeated screenshots.
 - Pass \`path\` to \`browser_screenshot({ path })\` (or inside \`browser_run\` \`screenshot\` step) to write PNG directly to disk with compact \`{ ok, path, sizeBytes }\` output; use \`browser_print_pdf({ path })\` or \`drishti-exec.mjs print_pdf out.pdf\` for PDFs.
-- Use \`browser_use_tab({ tabId })\` / \`drishti-exec.mjs use_tab <tabId>\` to pin a target tab, and check \`status\` for \`lockedTabId\`, **AI: PAUSED**, or **Turn OFF** bridge state.
+- **Final-Only Tab Cleanup (Never Close Mid-Task):** Do **NOT** close tabs at the end of intermediate batches (\`closeCreatedTabs\` defaults to \`false\`). Keep tabs open so you can \`switch_tab\` / \`use_tab\` and recover (\`keptOpenTabIds\`) if any step fails. Only call \`browser_close_created_tabs\` / \`drishti-exec.mjs close_created_tabs\` **once at the very end** after the entire mission succeeds.
+- **Continuous Video Replay & \`.webm\` Export:** Wrap multi-batch tasks with \`replay_start\` -> actions -> \`replay_flush\` so every click/dropdown/scroll records into **1 continuous video** with pre-click frames, Bezier cursor flow (\`fromX, fromY -> x, y\`), \`.webm\` export, and permanent lifetime telemetry in Settings → Telemetry & Status. Check \`status\` for \`lockedTabId\`, **AI: PAUSED**, or **Turn OFF** bridge state.
 - Never script \`chrome://\` URLs, bypass CAPTCHAs, or commit \`.drishti-token\`. Use \`browser_request_human_help({ kind, reason })\` for logins/payments/2FA and \`browser_audit({ tool, outcome, since, limit })\` for diagnostics.
 `;
   if (!dryRun) {

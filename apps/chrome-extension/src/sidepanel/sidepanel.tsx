@@ -2,6 +2,11 @@ import { useEffect, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Play,
+  Pause,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  MousePointer2,
   Square,
   RefreshCw,
   Settings,
@@ -10,7 +15,6 @@ import {
   Terminal,
   Layers,
   X,
-  Command,
   Zap,
   Crosshair,
   Power,
@@ -31,8 +35,16 @@ import {
   AlertTriangle,
   WifiOff,
   Hand,
+  Volume2,
+  VolumeX,
+  Send,
+  Paperclip,
 } from 'lucide-react';
 import { exportSessionScript, ExportFormat } from '../utils/script-exporter';
+import { exportReplayToWebM } from '../utils/replay-exporter';
+import { speakNaturalReply, stopSpeaking } from '../utils/voice-engine';
+import { detectTaskIntent } from '../background/autonomous-planner';
+import { MarkdownCodeView } from '../components/MarkdownCodeView';
 import '../styles.css';
 
 interface TabItem {
@@ -58,6 +70,36 @@ interface ActionLog {
     key?: string;
     amount?: number;
   };
+}
+
+interface ReplayStepItem {
+  step: number;
+  action: string;
+  target: string;
+  url: string;
+  fromX?: number;
+  fromY?: number;
+  x?: number;
+  y?: number;
+  rect?: { x: number; y: number; w: number; h: number };
+  viewportW?: number;
+  viewportH?: number;
+  ms: number;
+  tokensEst: number;
+  frameDataUrl?: string;
+}
+
+interface ReplayRunItem {
+  id: string;
+  title: string;
+  url: string;
+  startedAt: number;
+  durationMs: number;
+  timeSavedMsEst: number;
+  tokensUsed: number;
+  tokensSavedEst: number;
+  clickCount: number;
+  steps: ReplayStepItem[];
 }
 
 interface DownloadedFileItem {
@@ -121,18 +163,85 @@ export function SidePanelApp() {
   const [isPreviewLoading, setIsPreviewLoading] = useState<boolean>(false);
   const [history, setHistory] = useState<MissionHistoryItem[]>([]);
   const [showHistory, setShowHistory] = useState<boolean>(false);
+  const [replayRuns, setReplayRuns] = useState<ReplayRunItem[]>([]);
+  const [showReplays, setShowReplays] = useState<boolean>(true);
+  const [activeReplayId, setActiveReplayId] = useState<string | null>(null);
+  const [replayStepIdx, setReplayStepIdx] = useState<number>(0);
+  const [isPlayingReplay, setIsPlayingReplay] = useState<boolean>(false);
+  const [replaySpeed, setReplaySpeed] = useState<1 | 2>(1);
   const [dispatchBanner, setDispatchBanner] = useState<{ text: string; tone: 'info' | 'success' | 'error' } | null>(null);
+  const [brainState, setBrainState] = useState<{
+    active: boolean;
+    step?: number;
+    maxSteps?: number;
+    thought?: string;
+    action?: string;
+    memoryCount?: number;
+    lastMemory?: string;
+    humanPrompt?: string | null;
+  } | null>(null);
+  const [guidanceMode, setGuidanceMode] = useState<'do' | 'show'>('do');
+  const [redirectText, setRedirectText] = useState<string>('');
+  const [missionResult, setMissionResult] = useState<{
+    goal: string;
+    summary: string;
+    memory: string[];
+    steps: string[];
+  } | null>(null);
+  const [copiedResult, setCopiedResult] = useState<boolean>(false);
   const [downloads, setDownloads] = useState<DownloadedFileItem[]>([]);
   const [showDownloads, setShowDownloads] = useState<boolean>(false);
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('playwright-ts');
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
-  // Voice Command Input state
+  // Voice Command Input & Natural Hindi TTS state
   const [isListening, setIsListening] = useState<boolean>(false);
   const [voiceLang, setVoiceLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
   const [micPermissionNeeded, setMicPermissionNeeded] = useState<boolean>(false);
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(true);
+  const [autoRunVoice, setAutoRunVoice] = useState<boolean>(false);
+  const [speechRate, setSpeechRate] = useState<number>(1.0);
+  const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
+  const [followUpText, setFollowUpText] = useState<string>('');
+  const [intentMode, setIntentMode] = useState<'auto' | 'chat' | 'agent'>('auto');
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'chat' | 'task'>('task');
+  const [attachedFiles, setAttachedFiles] = useState<
+    Array<{ id: string; name: string; mimeType: string; textContent?: string; dataUrl?: string }>
+  >([]);
+  const [attachedTabIds, setAttachedTabIds] = useState<number[]>([]);
+  const [showTabPicker, setShowTabPicker] = useState<boolean>(false);
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
+  const [chatMessages, setChatMessages] = useState<
+    Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      content: string;
+      attachments?: string[];
+      tabTitles?: string[];
+      tokens?: { promptTokens: number; completionTokens: number; totalTokens: number };
+    }>
+  >([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
+  const voicePrefsRef = useRef({
+    voiceReplyEnabled: true,
+    voiceLang: 'en-IN' as 'en-IN' | 'hi-IN',
+    autoRunVoice: false,
+    speechRate: 1.0,
+    isSpeaking: false,
+    isListening: false,
+  });
+  const toggleVoiceRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    voicePrefsRef.current = { voiceReplyEnabled, voiceLang, autoRunVoice, speechRate, isSpeaking, isListening };
+  }, [voiceReplyEnabled, voiceLang, autoRunVoice, speechRate, isSpeaking, isListening]);
+
+  useEffect(() => {
+    if (chatMessages.length > 0) {
+      chrome.storage.local.set({ drishtiChatHistory: chatMessages.slice(-20) }).catch(() => {});
+    }
+  }, [chatMessages]);
 
   // Custom Saved Macros state
   const [customMacros, setCustomMacros] = useState<CustomMacroItem[]>([]);
@@ -172,7 +281,7 @@ export function SidePanelApp() {
     });
   };
 
-  const toggleVoiceInput = () => {
+  const toggleVoiceInput = async () => {
     if (isListening && recognitionRef.current) {
       recognitionRef.current.stop();
       setIsListening(false);
@@ -188,6 +297,18 @@ export function SidePanelApp() {
       return;
     }
 
+    // Unlock microphone permission directly in Sidepanel before SpeechRecognition.start()
+    try {
+      if (navigator.mediaDevices?.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+      }
+    } catch {
+      setMicPermissionNeeded(true);
+      setDispatchBanner({ text: 'Microphone permission required — click Enable Mic to grant access.', tone: 'error' });
+      return;
+    }
+
     try {
       const recognition = new SpeechRec();
       recognition.lang = voiceLang;
@@ -195,6 +316,7 @@ export function SidePanelApp() {
       recognition.continuous = false;
 
       const baseText = taskPrompt.trim() ? taskPrompt.trim() + ' ' : '';
+      let latestTranscript = '';
 
       recognition.onstart = () => {
         setIsListening(true);
@@ -205,7 +327,8 @@ export function SidePanelApp() {
         for (let i = 0; i < event.results.length; i++) {
           transcript += event.results[i][0].transcript;
         }
-        setTaskPrompt((baseText + transcript).trim());
+        latestTranscript = (baseText + transcript).trim();
+        setTaskPrompt(latestTranscript);
       };
       recognition.onerror = (event: any) => {
         setIsListening(false);
@@ -215,6 +338,8 @@ export function SidePanelApp() {
         setDispatchBanner({
           text: needsMic
             ? 'Microphone permission required for Voice Input.'
+            : errCode === 'network'
+            ? 'Voice STT blocked by browser network/privacy setting (Brave blocks Google STT by default).'
             : `Voice input error: ${errCode}`,
           tone: 'error',
         });
@@ -222,6 +347,16 @@ export function SidePanelApp() {
       recognition.onend = () => {
         setIsListening(false);
         recognitionRef.current = null;
+        if (autoRunVoice && latestTranscript.trim()) {
+          setIsRunning(true);
+          chrome.runtime.sendMessage(
+            {
+              type: 'EXECUTE_NATURAL_TASK',
+              payload: { prompt: latestTranscript.trim(), mode, tabId: lockedTabId || activeTabId },
+            },
+            () => setIsRunning(false)
+          );
+        }
       };
 
       recognitionRef.current = recognition;
@@ -231,6 +366,7 @@ export function SidePanelApp() {
       setDispatchBanner({ text: `Could not start voice input: ${String(err)}`, tone: 'error' });
     }
   };
+  toggleVoiceRef.current = toggleVoiceInput;
 
   const handleSaveMacro = () => {
     const label = macroLabel.trim();
@@ -330,6 +466,42 @@ export function SidePanelApp() {
     refreshTabs();
     refreshDownloads();
     refreshDevTelemetry();
+    chrome.runtime.sendMessage({ type: 'GET_REPLAY_HISTORY' }, (res) => {
+      if (res?.success && Array.isArray(res.runs)) {
+        setReplayRuns(res.runs);
+        if (res.runs[0]?.id) setActiveReplayId(res.runs[0].id);
+      }
+    });
+    chrome.storage.local.get(
+      [
+        'llmGuidanceMode',
+        'voiceReplyEnabled',
+        'voiceLang',
+        'autoRunVoice',
+        'speechRate',
+        'intentMode',
+        'activeWorkspaceTab',
+        'drishtiChatHistory',
+      ],
+      (res) => {
+        if (res.llmGuidanceMode === 'show' || res.llmGuidanceMode === 'do') {
+          setGuidanceMode(res.llmGuidanceMode);
+        }
+        if (typeof res.voiceReplyEnabled === 'boolean') setVoiceReplyEnabled(res.voiceReplyEnabled);
+        if (res.voiceLang === 'en-IN' || res.voiceLang === 'hi-IN') setVoiceLang(res.voiceLang);
+        if (typeof res.autoRunVoice === 'boolean') setAutoRunVoice(res.autoRunVoice);
+        if (typeof res.speechRate === 'number') setSpeechRate(res.speechRate);
+        if (res.intentMode === 'auto' || res.intentMode === 'chat' || res.intentMode === 'agent') {
+          setIntentMode(res.intentMode);
+        }
+        if (res.activeWorkspaceTab === 'chat' || res.activeWorkspaceTab === 'task') {
+          setActiveWorkspaceTab(res.activeWorkspaceTab);
+        }
+        if (Array.isArray(res.drishtiChatHistory)) {
+          setChatMessages(res.drishtiChatHistory.slice(-20));
+        }
+      }
+    );
 
     const listener = (msg: {
       type: string;
@@ -338,6 +510,7 @@ export function SidePanelApp() {
       status?: string;
       category?: string;
       meta?: ActionLog['meta'];
+      payload?: any;
     }) => {
       if (msg.type === 'CONNECTION_STATUS') {
         setConnected(!!msg.connected);
@@ -371,6 +544,47 @@ export function SidePanelApp() {
         refreshTabs();
         refreshDownloads();
       }
+      if (msg.type === 'AUTONOMOUS_BRAIN_STATUS' && msg.payload) {
+        setBrainState(msg.payload);
+        if (msg.payload.active) {
+          setDispatchBanner(null);
+          if (voicePrefsRef.current.voiceReplyEnabled) {
+            if (msg.payload.humanPrompt) {
+              void speakNaturalReply(String(msg.payload.humanPrompt).slice(0, 220), voicePrefsRef.current.voiceLang, {
+                rate: voicePrefsRef.current.speechRate,
+                onStart: () => setIsSpeaking(true),
+                onEnd: () => setIsSpeaking(false),
+              });
+            } else if (
+              msg.payload.thought &&
+              msg.payload.action !== 'done' &&
+              msg.payload.action !== 'fail' &&
+              !voicePrefsRef.current.isSpeaking
+            ) {
+              void speakNaturalReply(String(msg.payload.thought).slice(0, 140), voicePrefsRef.current.voiceLang, {
+                rate: voicePrefsRef.current.speechRate,
+                onStart: () => setIsSpeaking(true),
+                onEnd: () => setIsSpeaking(false),
+              });
+            }
+          }
+        }
+      }
+      if (msg.type === 'AUTONOMOUS_MISSION_RESULT' && msg.payload) {
+        setMissionResult(msg.payload);
+        if (voicePrefsRef.current.voiceReplyEnabled && msg.payload.summary) {
+          void speakNaturalReply(String(msg.payload.summary), voicePrefsRef.current.voiceLang, {
+            rate: voicePrefsRef.current.speechRate,
+            onStart: () => setIsSpeaking(true),
+            onEnd: () => {
+              setIsSpeaking(false);
+              if (voicePrefsRef.current.autoRunVoice && voicePrefsRef.current.voiceReplyEnabled && !voicePrefsRef.current.isListening) {
+                setTimeout(() => toggleVoiceRef.current?.(), 350);
+              }
+            },
+          });
+        }
+      }
     };
 
     chrome.runtime.onMessage.addListener(listener);
@@ -381,6 +595,14 @@ export function SidePanelApp() {
         }
         if (changes.lockedTabId !== undefined) {
           setLockedTabId(changes.lockedTabId.newValue || null);
+        }
+      }
+      if (area === 'local' && changes.replayHistory && Array.isArray(changes.replayHistory.newValue)) {
+        const nextRuns = changes.replayHistory.newValue as ReplayRunItem[];
+        setReplayRuns(nextRuns);
+        if (nextRuns[0]?.id) {
+          setActiveReplayId(nextRuns[0].id);
+          setReplayStepIdx(0);
         }
       }
       if (area === 'session') {
@@ -413,6 +635,23 @@ export function SidePanelApp() {
     return () => clearInterval(timer);
   }, [isRunning]);
 
+  // Video-like replay playback loop
+  useEffect(() => {
+    const activeRun = replayRuns.find((r) => r.id === activeReplayId) || replayRuns[0];
+    if (!isPlayingReplay || !activeRun || activeRun.steps.length === 0) return;
+    const intervalMs = replaySpeed === 2 ? 450 : 900;
+    const t = setInterval(() => {
+      setReplayStepIdx((idx) => {
+        if (idx + 1 >= activeRun.steps.length) {
+          setIsPlayingReplay(false);
+          return idx;
+        }
+        return idx + 1;
+      });
+    }, intervalMs);
+    return () => clearInterval(t);
+  }, [isPlayingReplay, replaySpeed, activeReplayId, replayRuns]);
+
   const saveMissionToHistory = (status: 'success' | 'stopped' | 'failed') => {
     if (!taskPrompt.trim()) return;
     const item: MissionHistoryItem = {
@@ -432,15 +671,118 @@ export function SidePanelApp() {
     setTaskPrompt(item.prompt);
   };
 
-  const handleStart = () => {
-    if (!taskPrompt.trim() || isRunning) return;
+  const readAttachedFiles = async (fileList: FileList | File[]) => {
+    const incoming = Array.from(fileList || []).slice(0, 5);
+    const loaded: Array<{ id: string; name: string; mimeType: string; textContent?: string; dataUrl?: string }> = [];
+    for (const file of incoming) {
+      const id = `f-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      if (file.type.startsWith('image/')) {
+        if (file.size > 4 * 1024 * 1024) continue;
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        if (dataUrl) loaded.push({ id, name: file.name, mimeType: file.type, dataUrl });
+      } else {
+        const text = await file.text().catch(() => '');
+        if (text) loaded.push({ id, name: file.name, mimeType: file.type || 'text/plain', textContent: text.slice(0, 12000) });
+      }
+    }
+    if (loaded.length > 0) {
+      setAttachedFiles((prev) => [...prev, ...loaded].slice(0, 6));
+    }
+  };
+
+  const handleStart = (overridePrompt?: string) => {
+    const promptText = (overridePrompt ?? taskPrompt).trim();
+    if (!promptText || isRunning) return;
+    const hasContext = attachedFiles.length > 0 || attachedTabIds.length > 0;
+    const resolvedIntent = intentMode === 'auto' ? detectTaskIntent(promptText, hasContext) : intentMode;
+
+    if (resolvedIntent === 'chat') {
+      setActiveWorkspaceTab('chat');
+      setIsRunning(true);
+      setElapsedSeconds(0);
+      const userMsgId = `u-${Date.now().toString(36)}`;
+      const tabTitles = attachedTabIds
+        .map((id) => tabs.find((t) => t.id === id)?.title || `Tab ${id}`)
+        .filter(Boolean);
+      const nextHistory = [
+        ...chatMessages.map((m) => ({ role: m.role, content: m.content })),
+        { role: 'user' as const, content: promptText },
+      ].slice(-12);
+
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: userMsgId,
+          role: 'user',
+          content: promptText,
+          attachments: attachedFiles.map((f) => f.name),
+          tabTitles,
+        },
+      ]);
+      const filesSnapshot = [...attachedFiles];
+      const tabsSnapshot = [...attachedTabIds];
+      if (!overridePrompt) setTaskPrompt('');
+      setAttachedFiles([]);
+      setAttachedTabIds([]);
+      setShowTabPicker(false);
+
+      chrome.runtime.sendMessage(
+        {
+          type: 'CHAT_TURN',
+          messages: nextHistory,
+          attachments: filesSnapshot.map(({ name, mimeType, textContent, dataUrl }) => ({
+            name,
+            mimeType,
+            textContent,
+            dataUrl,
+          })),
+          tabIds: tabsSnapshot,
+        },
+        (res) => {
+          setIsRunning(false);
+          if (res?.ok && res.reply) {
+            setChatMessages((prev) => [
+              ...prev,
+              {
+                id: `a-${Date.now().toString(36)}`,
+                role: 'assistant',
+                content: String(res.reply),
+                tokens: res.usage,
+              },
+            ]);
+            if (voicePrefsRef.current.voiceReplyEnabled) {
+              void speakNaturalReply(String(res.reply), voicePrefsRef.current.voiceLang, {
+                rate: voicePrefsRef.current.speechRate,
+                onStart: () => setIsSpeaking(true),
+                onEnd: () => {
+                  setIsSpeaking(false);
+                  if (voicePrefsRef.current.autoRunVoice && voicePrefsRef.current.voiceReplyEnabled && !voicePrefsRef.current.isListening) {
+                    setTimeout(() => toggleVoiceRef.current?.(), 350);
+                  }
+                },
+              });
+            }
+          } else {
+            setDispatchBanner({ text: res?.error || 'Chat failed', tone: 'error' });
+          }
+        }
+      );
+      return;
+    }
+
+    setActiveWorkspaceTab('task');
     setIsRunning(true);
     setElapsedSeconds(0);
     setDispatchBanner({ text: connected ? 'Sending mission to AI Agent...' : 'Running local quick mission...', tone: 'info' });
 
     const newLog: ActionLog = {
       id: String(Date.now()),
-      action: `Dispatched [${mode.toUpperCase()}]: ${taskPrompt}`,
+      action: `Dispatched [${mode.toUpperCase()}]: ${promptText}`,
       category: 'TASK',
       timestamp: new Date().toLocaleTimeString(),
       status: 'pending',
@@ -450,7 +792,7 @@ export function SidePanelApp() {
     chrome.runtime.sendMessage(
       {
         type: 'EXECUTE_NATURAL_TASK',
-        payload: { prompt: taskPrompt, mode, tabId: activeTabId },
+        payload: { prompt: promptText, mode, tabId: activeTabId },
       },
       (res) => {
         setIsRunning(false);
@@ -482,6 +824,14 @@ export function SidePanelApp() {
   const handleStop = () => {
     setIsRunning(false);
     setAutomationEnabled(false);
+    stopSpeaking();
+    setIsSpeaking(false);
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+    }
+    setIsListening(false);
     saveMissionToHistory('stopped');
     chrome.runtime.sendMessage({ type: 'STOP_TASK' });
     setLogs((prev) => [
@@ -653,7 +1003,10 @@ export function SidePanelApp() {
               {(['manual', 'assisted', 'auto'] as const).map((m) => (
                 <button
                   key={m}
-                  onClick={() => setMode(m)}
+                  onClick={() => {
+                  setMode(m);
+                  chrome.storage.local.set({ automationMode: m });
+                }}
                   className={`btn-tactile px-2.5 py-1 rounded-lg capitalize text-[10px] font-bold transition-all duration-200 ${
                     mode === m
                       ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/25'
@@ -666,12 +1019,73 @@ export function SidePanelApp() {
               </div>
             </div>
           </div>
-          <p className="text-[10px] text-slate-400">
-            Trusted CDP Input: Uses real mouse &amp; keyboard events.
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center p-0.5 rounded-full bg-[#060a12] border border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWorkspaceTab('chat');
+                  setIntentMode('chat');
+                  chrome.storage.local.set({ activeWorkspaceTab: 'chat', intentMode: 'chat' });
+                }}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                  activeWorkspaceTab === 'chat'
+                    ? 'bg-slate-800 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWorkspaceTab('task');
+                  setIntentMode('auto');
+                  chrome.storage.local.set({ activeWorkspaceTab: 'task', intentMode: 'auto' });
+                }}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                  activeWorkspaceTab === 'task'
+                    ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Task
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-400 truncate">
+              {activeWorkspaceTab === 'chat' ? 'Chat, Code & Attached Tabs/Files' : 'Trusted CDP Browser Automation'}
+            </p>
+          </div>
 
-          {/* Textarea */}
-          <div className="relative">
+          {/* Textarea + Drag-and-Drop Attachments */}
+          <div
+            className={`relative rounded-xl transition ${isDragOver ? 'ring-2 ring-cyan-400 bg-cyan-950/20' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragOver(true);
+            }}
+            onDragLeave={() => setIsDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOver(false);
+              if (e.dataTransfer?.files?.length) {
+                void readAttachedFiles(e.dataTransfer.files);
+              }
+            }}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,.txt,.md,.html,.css,.js,.ts,.tsx,.jsx,.json,.csv,.py,.sql,.xml,.yaml,.yml"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void readAttachedFiles(e.target.files);
+                  e.target.value = '';
+                }
+              }}
+            />
             <textarea
               value={taskPrompt}
               onChange={(e) => setTaskPrompt(e.target.value)}
@@ -680,18 +1094,193 @@ export function SidePanelApp() {
                   handleStart();
                 }
               }}
-              placeholder="Give instructions to your browser AI (e.g., 'Open Google, search Java DSA tutorials, click top 3 results, extract titles & write a comparison report')..."
+              placeholder="Chat, generate HTML/code, drop files/tabs, or automate browser (e.g., 'HTML calculator likho', 'Attached tab summarize kro', 'YouTube song play kro')..."
               rows={3}
               className="w-full bg-[#060a12]/90 border border-slate-700/80 rounded-xl p-3 text-slate-100 placeholder-slate-500 text-xs focus:outline-none focus:border-blue-500/80 focus:ring-1 focus:ring-blue-500/50 resize-none transition-all leading-relaxed"
             />
-            <div className="flex justify-between items-center px-1 mt-1.5 text-[10px] text-slate-500">
-              <span className="flex items-center gap-1">
-                <Command className="w-3 h-3 text-slate-500" /> Press <kbd className="font-mono bg-slate-800 px-1 py-0.5 rounded text-slate-400">Ctrl+Enter</kbd> to launch
-              </span>
+            {(attachedFiles.length > 0 || attachedTabIds.length > 0) && (
+              <div className="flex flex-wrap gap-1.5 px-1 pt-1.5">
+                {attachedFiles.map((f) => (
+                  <span
+                    key={f.id}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-950/60 border border-cyan-500/40 text-[10px] text-cyan-200"
+                  >
+                    <Paperclip className="w-2.5 h-2.5" />
+                    <span className="max-w-[110px] truncate">{f.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachedFiles((prev) => prev.filter((x) => x.id !== f.id))}
+                      className="text-slate-400 hover:text-white"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+                {attachedTabIds.map((tid) => {
+                  const t = tabs.find((x) => x.id === tid);
+                  return (
+                    <span
+                      key={tid}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-950/60 border border-indigo-500/40 text-[10px] text-indigo-200"
+                    >
+                      <Layers className="w-2.5 h-2.5" />
+                      <span className="max-w-[110px] truncate">{t?.title || `Tab ${tid}`}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAttachedTabIds((prev) => prev.filter((x) => x !== tid))}
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            <div className="flex flex-wrap justify-between items-center gap-1.5 px-1 mt-1.5 text-[10px] text-slate-500">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/80 text-[9px] font-bold text-slate-300 hover:text-cyan-300 transition"
+                  title="Attach file (or drag & drop onto box)"
+                >
+                  <Paperclip className="w-2.5 h-2.5" />
+                  File
+                </button>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowTabPicker(!showTabPicker)}
+                    className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/80 text-[9px] font-bold text-slate-300 hover:text-indigo-300 transition"
+                    title="Attach open browser tab as chat context"
+                  >
+                    <Layers className="w-2.5 h-2.5" />
+                    Tab ({attachedTabIds.length})
+                  </button>
+                  {showTabPicker && (
+                    <div className="absolute left-0 bottom-7 z-30 w-60 max-h-40 overflow-y-auto rounded-xl bg-[#0b101e] border border-slate-700 shadow-2xl p-1.5 space-y-1">
+                      {tabs.map((t) => {
+                        const tid = t.id;
+                        if (typeof tid !== 'number') return null;
+                        const selected = attachedTabIds.includes(tid);
+                        return (
+                          <button
+                            key={tid}
+                            type="button"
+                            onClick={() => {
+                              setAttachedTabIds((prev) =>
+                                selected ? prev.filter((x) => x !== tid) : [...prev, tid].slice(0, 4)
+                              );
+                            }}
+                            className={`w-full text-left px-2 py-1 rounded-lg text-[10px] truncate ${
+                              selected ? 'bg-indigo-600/30 text-indigo-200 border border-indigo-500/40' : 'text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            {selected ? '✓ ' : ''}
+                            {t.title || t.url || `Tab ${tid}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = intentMode === 'auto' ? 'chat' : intentMode === 'chat' ? 'agent' : 'auto';
+                    setIntentMode(next);
+                    chrome.storage.local.set({ intentMode: next });
+                  }}
+                  className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase transition ${
+                    intentMode === 'chat'
+                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                      : intentMode === 'agent'
+                      ? 'bg-indigo-950/60 border-indigo-500/40 text-indigo-300'
+                      : 'bg-slate-800/80 border-slate-700/80 text-cyan-300'
+                  }`}
+                  title="Routing Mode: Auto-Detect / Force Chat / Force Browser Agent"
+                >
+                  {intentMode}
+                </button>
+                {activeTabId && (
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => {
+                      const targetId = lockedTabId || activeTabId;
+                      if (targetId && !attachedTabIds.includes(targetId)) {
+                        setAttachedTabIds((prev) => [...prev, targetId].slice(0, 4));
+                      }
+                      setActiveWorkspaceTab('chat');
+                      setIntentMode('chat');
+                      handleStart('Is open tab ka clear summary aur key points batao');
+                    }}
+                    className="px-1.5 py-0.5 rounded border border-cyan-500/30 bg-cyan-950/40 text-[9px] font-bold text-cyan-300 hover:bg-cyan-900/40 disabled:opacity-40 transition"
+                    title="Attach current tab & summarize immediately"
+                  >
+                    Summarize Tab
+                  </button>
+                )}
+              </div>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setVoiceLang(voiceLang === 'en-IN' ? 'hi-IN' : 'en-IN')}
+                  onClick={() => {
+                    const next = !voiceReplyEnabled;
+                    setVoiceReplyEnabled(next);
+                    chrome.storage.local.set({ voiceReplyEnabled: next });
+                    if (!next) {
+                      stopSpeaking();
+                      setIsSpeaking(false);
+                    }
+                  }}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9px] font-bold transition ${
+                    voiceReplyEnabled
+                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                      : 'bg-slate-800/80 border-slate-700/80 text-slate-400'
+                  }`}
+                  title="Auto-Speak Replies in Natural Google Hindi"
+                >
+                  {voiceReplyEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+                  <span>TTS</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rates = [0.9, 1.0, 1.15, 1.25];
+                    const next = rates[(rates.indexOf(speechRate) + 1) % rates.length] || 1.0;
+                    setSpeechRate(next);
+                    chrome.storage.local.set({ speechRate: next });
+                  }}
+                  className="px-1.5 py-0.5 rounded border border-slate-700/80 bg-slate-800/80 text-[9px] font-bold text-slate-300 hover:text-cyan-300 transition"
+                  title="Cycle Voice Speed"
+                >
+                  {speechRate}x
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !autoRunVoice;
+                    setAutoRunVoice(next);
+                    chrome.storage.local.set({ autoRunVoice: next });
+                  }}
+                  className={`px-1.5 py-0.5 rounded border text-[9px] font-bold transition ${
+                    autoRunVoice
+                      ? 'bg-cyan-950/60 border-cyan-500/40 text-cyan-300'
+                      : 'bg-slate-800/80 border-slate-700/80 text-slate-400'
+                  }`}
+                  title="Automatically run mission after speaking"
+                >
+                  Auto-Run
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextLang = voiceLang === 'en-IN' ? 'hi-IN' : 'en-IN';
+                    setVoiceLang(nextLang);
+                    chrome.storage.local.set({ voiceLang: nextLang });
+                  }}
                   className="px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/80 text-[9px] font-bold text-slate-300 hover:text-cyan-300 transition"
                   title="Switch Voice Recognition Language (English / Hindi)"
                 >
@@ -807,7 +1396,7 @@ export function SidePanelApp() {
           {/* Execution Controls */}
           <div className="flex items-center gap-2 pt-1">
             <button
-              onClick={handleStart}
+              onClick={() => handleStart()}
               disabled={isRunning || !taskPrompt.trim()}
               className="btn-tactile flex-1 py-2.5 px-4 rounded-xl font-bold text-xs bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white shadow-lg shadow-blue-600/30 disabled:opacity-40 transition-all flex items-center justify-center gap-2"
             >
@@ -866,6 +1455,329 @@ export function SidePanelApp() {
               </div>
             </div>
           )}
+
+          {brainState?.active && (
+            <div className="p-2.5 rounded-xl bg-indigo-950/40 border border-indigo-500/35 text-[11px] space-y-2 animate-in fade-in duration-200">
+              <div className="flex items-center justify-between gap-2 text-indigo-300 font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>
+                    Autonomous Brain{brainState.step ? ` · Step ${brainState.step}/${brainState.maxSteps || 30}` : ''}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = guidanceMode === 'do' ? 'show' : 'do';
+                      setGuidanceMode(next);
+                      chrome.storage.local.set({ llmGuidanceMode: next });
+                    }}
+                    className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                      guidanceMode === 'show'
+                        ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                        : 'bg-indigo-500/20 border-indigo-500/40 text-indigo-200'
+                    }`}
+                    title="Toggle between Do It (autonomous) and Show Me (spotlight guide)"
+                  >
+                    {guidanceMode === 'show' ? 'Show Me' : 'Do It'}
+                  </button>
+                  {typeof brainState.memoryCount === 'number' && brainState.memoryCount > 0 && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200">
+                      Mem: {brainState.memoryCount}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {brainState.thought && (
+                <div className="text-slate-300 leading-snug line-clamp-2">{brainState.thought}</div>
+              )}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={redirectText}
+                  onChange={(e) => setRedirectText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && redirectText.trim()) {
+                      chrome.runtime.sendMessage({ type: 'AUTONOMOUS_REDIRECT', goal: redirectText.trim() });
+                      setRedirectText('');
+                    }
+                  }}
+                  placeholder="Redirect mid-task (e.g. sort by lowest price)..."
+                  className="flex-1 px-2 py-1 rounded-md bg-slate-950/70 border border-indigo-500/30 text-[10px] text-white placeholder-slate-500 focus:border-indigo-400 outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!redirectText.trim()}
+                  onClick={() => {
+                    if (!redirectText.trim()) return;
+                    chrome.runtime.sendMessage({ type: 'AUTONOMOUS_REDIRECT', goal: redirectText.trim() });
+                    setRedirectText('');
+                  }}
+                  className="px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[10px] font-bold"
+                >
+                  Redirect
+                </button>
+              </div>
+              {brainState.humanPrompt && (
+                <div className="p-2 rounded-lg bg-amber-950/50 border border-amber-500/40 space-y-2">
+                  <div className="flex items-start gap-1.5 text-amber-200 font-medium">
+                    <Hand className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>{brainState.humanPrompt}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => chrome.runtime.sendMessage({ type: 'AUTONOMOUS_HUMAN_RESPONSE', resume: true })}
+                      className="flex-1 flex items-center justify-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold"
+                    >
+                      <Play className="w-3 h-3" />
+                      Resume Agent
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => chrome.runtime.sendMessage({ type: 'AUTONOMOUS_HUMAN_RESPONSE', resume: false })}
+                      className="px-2.5 py-1 rounded-md bg-rose-600/80 hover:bg-rose-500 text-white text-[10px] font-bold"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeWorkspaceTab === 'chat' && chatMessages.length > 0 && (
+            <div className="p-2.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between text-[10px] text-slate-400 font-bold uppercase tracking-wider">
+                <span>AI Chat &amp; Code Thread ({chatMessages.length})</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const md = chatMessages
+                        .map((m) => `### ${m.role === 'user' ? 'You' : 'Drishti AI'}\n\n${m.content}`)
+                        .join('\n\n---\n\n');
+                      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `drishti-chat-${Date.now().toString(36)}.md`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 4000);
+                    }}
+                    className="text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+                    title="Export full chat as Markdown"
+                  >
+                    <Download className="w-3 h-3" />
+                    Export
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopSpeaking();
+                      setIsSpeaking(false);
+                      setChatMessages([]);
+                      chrome.storage.local.remove('drishtiChatHistory').catch(() => {});
+                    }}
+                    className="text-slate-500 hover:text-rose-400"
+                  >
+                    Clear Chat
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                {chatMessages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`p-2.5 rounded-xl text-[11px] ${
+                      m.role === 'user'
+                        ? 'bg-blue-950/35 border border-blue-500/30 text-blue-100'
+                        : 'bg-slate-900/70 border border-slate-800 text-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1 text-[10px]">
+                      <span className="font-bold uppercase tracking-wider text-cyan-300">
+                        {m.role === 'user' ? 'You' : 'Drishti AI'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {m.tokens && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300 font-mono text-[9px]">
+                            {m.tokens.promptTokens}in / {m.tokens.completionTokens}out ({m.tokens.totalTokens})
+                          </span>
+                        )}
+                        {m.role === 'assistant' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isSpeaking) {
+                                stopSpeaking();
+                                setIsSpeaking(false);
+                              } else {
+                                speakNaturalReply(m.content, voiceLang, {
+                                  onStart: () => setIsSpeaking(true),
+                                  onEnd: () => setIsSpeaking(false),
+                                });
+                              }
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 text-[9px] font-semibold inline-flex items-center gap-1"
+                          >
+                            <Volume2 className="w-2.5 h-2.5" />
+                            Speak
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {(m.attachments?.length || m.tabTitles?.length) ? (
+                      <div className="flex flex-wrap gap-1 mb-1 text-[9px] text-slate-400">
+                        {m.attachments?.map((a, idx) => (
+                          <span key={`a-${idx}`} className="px-1.5 py-0.5 rounded bg-slate-800">
+                            File: {a}
+                          </span>
+                        ))}
+                        {m.tabTitles?.map((t, idx) => (
+                          <span key={`t-${idx}`} className="px-1.5 py-0.5 rounded bg-indigo-950/60">
+                            Tab: {t}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    {m.role === 'assistant' ? (
+                      <MarkdownCodeView content={m.content} />
+                    ) : (
+                      <div className="whitespace-pre-wrap">{m.content}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeWorkspaceTab === 'task' && missionResult && !brainState?.active && (
+            <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-[11px] space-y-2 animate-in fade-in duration-200">
+              <div className="flex items-center justify-between gap-2 text-emerald-300 font-semibold">
+                <span className="truncate">Mission Result</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isSpeaking) {
+                        stopSpeaking();
+                        setIsSpeaking(false);
+                      } else {
+                        speakNaturalReply(missionResult.summary, voiceLang, {
+                          onStart: () => setIsSpeaking(true),
+                          onEnd: () => setIsSpeaking(false),
+                        });
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 text-[10px] font-semibold inline-flex items-center gap-1"
+                    title="Speak / Stop Reply in Google Hindi"
+                  >
+                    {isSpeaking ? <Square className="w-2.5 h-2.5" /> : <Volume2 className="w-3 h-3" />}
+                    {isSpeaking ? 'Stop' : 'Speak'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const md = `# ${missionResult.goal}\n\n${missionResult.summary}\n\n## Memory\n${missionResult.memory.map((m) => `- ${m}`).join('\n')}`;
+                      navigator.clipboard?.writeText(md);
+                      setCopiedResult(true);
+                      setTimeout(() => setCopiedResult(false), 1800);
+                    }}
+                    className="px-2 py-0.5 rounded bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 text-[10px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {copiedResult ? 'Copied' : 'Copy'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const md = `# ${missionResult.goal}\n\n${missionResult.summary}\n\n## Memory\n${missionResult.memory.map((m) => `- ${m}`).join('\n')}\n\n## Steps\n${missionResult.steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}`;
+                      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `drishti-report-${Date.now().toString(36)}.md`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 4000);
+                    }}
+                    className="px-2 py-0.5 rounded bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 text-[10px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <Download className="w-3 h-3" />
+                    .md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopSpeaking();
+                      setIsSpeaking(false);
+                      setMissionResult(null);
+                    }}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+              <div className="text-slate-100 leading-relaxed whitespace-pre-wrap max-h-48 overflow-y-auto pr-1">
+                {missionResult.summary}
+              </div>
+              {missionResult.memory.length > 0 && (
+                <div className="text-[10px] text-slate-400 border-t border-emerald-500/20 pt-1.5 space-y-0.5 max-h-24 overflow-y-auto">
+                  {missionResult.memory.slice(-4).map((m, i) => (
+                    <div key={i} className="truncate">• {m}</div>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-1.5 pt-1 border-t border-emerald-500/20">
+                <input
+                  type="text"
+                  value={followUpText}
+                  onChange={(e) => setFollowUpText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && followUpText.trim() && !isRunning) {
+                      const nextQ = followUpText.trim();
+                      setFollowUpText('');
+                      setTaskPrompt(nextQ);
+                      setIsRunning(true);
+                      chrome.runtime.sendMessage(
+                        {
+                          type: 'EXECUTE_NATURAL_TASK',
+                          payload: { prompt: nextQ, mode, tabId: lockedTabId || activeTabId },
+                        },
+                        () => setIsRunning(false)
+                      );
+                    }
+                  }}
+                  placeholder="Ask follow-up / reply..."
+                  className="flex-1 px-2 py-1 rounded-md bg-slate-950/70 border border-emerald-500/30 text-[10px] text-white placeholder-slate-500 focus:border-emerald-400 outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!followUpText.trim() || isRunning}
+                  onClick={() => {
+                    const nextQ = followUpText.trim();
+                    if (!nextQ) return;
+                    setFollowUpText('');
+                    setTaskPrompt(nextQ);
+                    setIsRunning(true);
+                    chrome.runtime.sendMessage(
+                      {
+                        type: 'EXECUTE_NATURAL_TASK',
+                        payload: { prompt: nextQ, mode, tabId: lockedTabId || activeTabId },
+                      },
+                      () => setIsRunning(false)
+                    );
+                  }}
+                  className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                >
+                  <Send className="w-2.5 h-2.5" />
+                  Reply
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Live Viewport Snapshot Preview Card */}
@@ -903,6 +1815,214 @@ export function SidePanelApp() {
               <Eye className="w-4 h-4 text-slate-600 group-hover:text-cyan-400 transition-colors" />
               <span className="text-[11px] font-medium">Click to inspect active viewport</span>
             </div>
+          )}
+        </div>
+
+        {/* Video-Like Session Replay & Impact Telemetry (Last 5 Runs) */}
+        <div className="card-linear rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <button
+              onClick={() => setShowReplays(!showReplays)}
+              className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider hover:text-cyan-300 transition"
+            >
+              <Play className="w-4 h-4 text-cyan-400" />
+              <span>Session Replay (Last {replayRuns.length}/5)</span>
+            </button>
+            {replayRuns.length > 0 && (
+              <button
+                onClick={() => {
+                  chrome.runtime.sendMessage({ type: 'DELETE_REPLAY_RUN' }, () => {
+                    setReplayRuns([]);
+                    setActiveReplayId(null);
+                    setIsPlayingReplay(false);
+                  });
+                }}
+                className="btn-interactive text-[10px] text-slate-500 hover:text-rose-400 flex items-center gap-1"
+                title="Clear replay history"
+              >
+                <Trash2 className="w-3 h-3" />
+                Clear
+              </button>
+            )}
+          </div>
+
+          {showReplays && (
+            replayRuns.length === 0 ? (
+              <div className="text-[11px] text-slate-500 py-2">
+                Run any MCP, CLI, or Control Deck task to record a 5-run rolling video-like replay with click highlights, token usage &amp; time saved.
+              </div>
+            ) : (() => {
+              const activeRun = replayRuns.find((r) => r.id === activeReplayId) || replayRuns[0];
+              const step = activeRun?.steps[Math.min(replayStepIdx, Math.max(0, activeRun.steps.length - 1))];
+              const frameSrc = step?.frameDataUrl || [...(activeRun?.steps || [])].slice(0, replayStepIdx + 1).reverse().find((s) => s.frameDataUrl)?.frameDataUrl;
+              const vw = step?.viewportW || 1280;
+              const vh = step?.viewportH || 720;
+              const cursorLeft = step?.x ? `${Math.min(96, Math.max(4, (step.x / vw) * 100))}%` : '50%';
+              const cursorTop = step?.y ? `${Math.min(94, Math.max(6, (step.y / vh) * 100))}%` : '50%';
+              const fxPct = step?.fromX ? Math.min(96, Math.max(4, (step.fromX / vw) * 100)) : 50;
+              const fyPct = step?.fromY ? Math.min(94, Math.max(6, (step.fromY / vh) * 100)) : 50;
+              const txPct = step?.x ? Math.min(96, Math.max(4, (step.x / vw) * 100)) : 50;
+              const tyPct = step?.y ? Math.min(94, Math.max(6, (step.y / vh) * 100)) : 50;
+              const boxStyle = step?.rect && step.rect.w > 0 && step.rect.h > 0
+                ? {
+                    left: `${Math.max(0, (step.rect.x / vw) * 100)}%`,
+                    top: `${Math.max(0, (step.rect.y / vh) * 100)}%`,
+                    width: `${Math.min(100, (step.rect.w / vw) * 100)}%`,
+                    height: `${Math.min(100, (step.rect.h / vh) * 100)}%`,
+                  }
+                : null;
+              return (
+                <div className="space-y-2.5">
+                  {/* Run Selector Pills (Max 5) */}
+                  <div className="flex gap-1.5 overflow-x-auto pb-1">
+                    {replayRuns.map((run, idx) => (
+                      <button
+                        key={run.id}
+                        onClick={() => {
+                          setActiveReplayId(run.id);
+                          setReplayStepIdx(0);
+                          setIsPlayingReplay(false);
+                        }}
+                        className={`chip-interactive px-2.5 py-1 rounded-xl text-[10px] font-semibold border shrink-0 ${
+                          run.id === activeRun.id
+                            ? 'bg-cyan-950/80 border-cyan-400/50 text-cyan-200 shadow-sm'
+                            : 'bg-[#060a12]/90 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        #{idx + 1} · {run.title.slice(0, 18)}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Impact Metrics HUD */}
+                  <div className="grid grid-cols-3 gap-2 text-[10px] tabular-nums">
+                    <div className="p-2.5 rounded-xl bg-[#060a12]/90 border border-slate-800/80">
+                      <div className="text-slate-500 flex items-center gap-1"><Zap className="w-3 h-3 text-amber-400" /> Tokens</div>
+                      <div className="text-white font-bold mt-0.5">{activeRun.tokensUsed} <span className="text-emerald-400 font-normal">(~{activeRun.tokensSavedEst} saved)</span></div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#060a12]/90 border border-slate-800/80">
+                      <div className="text-slate-500 flex items-center gap-1"><Clock className="w-3 h-3 text-cyan-400" /> Time Saved</div>
+                      <div className="text-emerald-400 font-bold mt-0.5">~{(activeRun.timeSavedMsEst / 1000).toFixed(1)}s <span className="text-slate-400 font-normal">({(activeRun.durationMs / 1000).toFixed(1)}s run)</span></div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#060a12]/90 border border-slate-800/80">
+                      <div className="text-slate-500 flex items-center gap-1"><MousePointer2 className="w-3 h-3 text-purple-400" /> Clicks</div>
+                      <div className="text-white font-bold mt-0.5">{activeRun.clickCount} <span className="text-slate-400 font-normal">({activeRun.steps.length} steps)</span></div>
+                    </div>
+                  </div>
+
+                  {/* Keyframe + Target Highlight + Animated Cursor Viewport */}
+                  <div className="relative rounded-xl overflow-hidden outline outline-1 -outline-offset-1 outline-white/10 bg-[#060a12] h-44 flex items-center justify-center">
+                    {frameSrc ? (
+                      <img src={frameSrc} alt="Replay frame" className="w-full h-full object-cover opacity-95" />
+                    ) : (
+                      <span className="text-[11px] text-slate-600">No visual frame captured for this step</span>
+                    )}
+                    {boxStyle && (
+                      <div
+                        className="absolute pointer-events-none border-2 border-cyan-400 bg-cyan-400/15 rounded shadow-[0_0_12px_rgba(34,211,238,0.65)] transition-all duration-300"
+                        style={boxStyle}
+                      />
+                    )}
+                    {step?.x !== undefined && (
+                      <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
+                        <path
+                          d={`M ${fxPct} ${fyPct} Q ${(fxPct + txPct) / 2} ${Math.max(4, Math.min(fyPct, tyPct) - 10)} ${txPct} ${tyPct}`}
+                          fill="none"
+                          stroke="rgba(34, 211, 238, 0.85)"
+                          strokeWidth="1.2"
+                          strokeDasharray="2.5 1.5"
+                        />
+                      </svg>
+                    )}
+                    {step && (
+                      <div
+                        className="absolute pointer-events-none transition-all duration-300 -translate-x-1/2 -translate-y-1/2"
+                        style={{ left: cursorLeft, top: cursorTop }}
+                      >
+                        <div className="w-6 h-6 rounded-full border-2 border-cyan-400 bg-cyan-400/20 animate-ping absolute -inset-1" />
+                        <MousePointer2 className="w-4 h-4 text-cyan-300 drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]" />
+                      </div>
+                    )}
+                    {step && (
+                      <div className="absolute bottom-1.5 left-1.5 right-1.5 px-2.5 py-1 rounded-lg bg-black/80 backdrop-blur-md text-[10px] text-slate-100 flex items-center justify-between gap-2 tabular-nums">
+                        <span className="truncate font-mono">{step.step}/{activeRun.steps.length} · {step.action} → {step.target}</span>
+                        <span className="text-cyan-300 shrink-0">{step.ms}ms · ~{step.tokensEst}t</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Player Controls & Scrubber */}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => { setIsPlayingReplay(false); setReplayStepIdx((i) => Math.max(0, i - 1)); }}
+                      className="btn-interactive p-1 rounded-lg bg-[#060a12] border border-slate-800 text-slate-300 hover:text-white"
+                      title="Previous step"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (!isPlayingReplay && replayStepIdx + 1 >= activeRun.steps.length) setReplayStepIdx(0);
+                        setIsPlayingReplay(!isPlayingReplay);
+                      }}
+                      className="btn-interactive px-2.5 py-1 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/50 text-cyan-200 text-[10px] font-bold flex items-center gap-1"
+                    >
+                      {isPlayingReplay ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                      {isPlayingReplay ? 'Pause' : 'Play'}
+                    </button>
+                    <button
+                      onClick={() => { setIsPlayingReplay(false); setReplayStepIdx((i) => Math.min(activeRun.steps.length - 1, i + 1)); }}
+                      className="btn-interactive p-1 rounded-lg bg-[#060a12] border border-slate-800 text-slate-300 hover:text-white"
+                      title="Next step"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(0, activeRun.steps.length - 1)}
+                      value={replayStepIdx}
+                      onChange={(e) => {
+                        setIsPlayingReplay(false);
+                        setReplayStepIdx(Number(e.target.value));
+                      }}
+                      className="flex-1 accent-cyan-400 h-1.5"
+                    />
+                    <button
+                      onClick={() => setReplaySpeed(replaySpeed === 1 ? 2 : 1)}
+                      className="btn-interactive px-2 py-1 rounded-lg bg-[#060a12] border border-slate-800 text-slate-300 text-[10px] font-mono tabular-nums"
+                    >
+                      {replaySpeed}x
+                    </button>
+                    <button
+                      onClick={() => { void exportReplayToWebM(activeRun); }}
+                      className="btn-interactive px-2 py-1 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold flex items-center gap-1 shrink-0"
+                      title="Download playable .webm video"
+                    >
+                      <Download className="w-3 h-3" />
+                      .webm
+                    </button>
+                  </div>
+
+                  {/* Clickable Step Timeline Strip */}
+                  <div className="flex gap-1 overflow-x-auto pb-0.5">
+                    {activeRun.steps.map((s, idx) => (
+                      <button
+                        key={s.step}
+                        onClick={() => { setIsPlayingReplay(false); setReplayStepIdx(idx); }}
+                        className={`px-2 py-0.5 rounded-md text-[9px] font-mono shrink-0 border transition ${
+                          idx === replayStepIdx
+                            ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                            : 'bg-[#060a12] border-slate-800/80 text-slate-500 hover:text-slate-300'
+                        }`}
+                      >
+                        {s.step}.{s.action.toLowerCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()
           )}
         </div>
 

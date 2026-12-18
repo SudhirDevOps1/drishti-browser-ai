@@ -75,10 +75,10 @@ You are an expert AI Browser Automation Agent empowered to inspect, navigate, an
   }
 }
 
-## 3. TOKEN-EFFICIENT EXECUTION (63 MCP TOOLS)
-1. Call workflow_match({ query }) or browser_run({ steps, goal }) for multi-step flows.
-2. Use browser_observe(), browser_snapshot() (@eN refs), browser_read(), browser_grep(), and browser_evaluate() instead of redundant screenshots.
-3. Use browser_screenshot({ path }) and browser_print_pdf({ path }) to save artifacts; never read type="password" fields.
+## 3. TOKEN-EFFICIENT EXECUTION (51 MCP TOOLS · DRISHTI_LAZY_TOOLS=1)
+1. Call browser_run({ steps, goal, closeCreatedTabs: true }) or workflow_match({ query }) for multi-step flows.
+2. Use browser_axtree(), browser_extract_structured(), browser_snapshot() (@eN refs), browser_read(), and browser_capture_api() instead of redundant screenshots.
+3. Use browser_screenshot({ path }), browser_print_pdf({ path }), and browser_wait_download({ timeoutMs: 15000 }); never read type="password" fields.
 </SYSTEM_INSTRUCTION>`;
     navigator.clipboard.writeText(promptText);
     setCopiedPromptToast(true);

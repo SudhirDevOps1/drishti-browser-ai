@@ -23,9 +23,17 @@ import {
   Search,
   FileText,
   Play,
+  Pause,
+  ChevronLeft,
+  Clock,
+  Zap,
+  MousePointer2,
+  Download,
   Mic,
 } from 'lucide-react';
+import { exportReplayToWebM } from '../utils/replay-exporter';
 import '../styles.css';
+import { encryptSecret } from '../utils/secret-vault';
 
 type SettingsTab = 'connection' | 'test-lab' | 'ai-prompt' | 'modes' | 'security' | 'diagnostics';
 
@@ -59,7 +67,7 @@ Add this to your MCP settings (Antigravity, OpenCode, Claude, Cursor, Codex):
    - Configures your AI client MCP entry and installs the \`drishti-browser-agent\` Skill.
 3. Tell the user to reload \`extension-ready-to-install/\` once in \`chrome://extensions\` or \`brave://extensions\`.
 
-## 3. TOKEN-EFFICIENT EXECUTION (63 MCP TOOLS)
+## 3. TOKEN-EFFICIENT EXECUTION (51 MCP TOOLS · DRISHTI_LAZY_TOOLS=1)
 1. **Check Cached Workflows First**: Call \`workflow_match({ query })\` or \`browser_task({ goal })\` to replay cached SQLite flows.
 2. **Use \`browser_run({ steps, goal })\` for Multi-Step Flows**: Batch \`navigate\`, \`wait_for\`, \`click\`, \`type\`, \`extract\`, \`tables\`, and \`verify\` into ONE call.
 3. **Avoid Redundant Screenshots**: Use \`browser_observe()\`, \`browser_snapshot()\` (\`@eN\` refs), \`browser_read()\`, \`browser_grep()\`, and \`browser_evaluate()\` for targeted extraction; \`browser_screenshot({ path })\` saves to disk with compact ~50-token JSON (pass \`inline: true\` only if image bytes are needed in context), and \`browser_print_pdf({ path })\` exports PDFs.
@@ -83,6 +91,18 @@ export function OptionsApp() {
   const [browserMode, setBrowserMode] = useState<string>('existing');
   const [allowlist, setAllowlist] = useState<string>('*');
   const [blocklist, setBlocklist] = useState<string>('bank.*, paypal.com, accounts.google.com/signin');
+  const [llmProvider, setLlmProvider] = useState<'mcp' | 'ollama' | 'gemini' | 'openai' | 'groq' | 'mistral' | 'cohere'>('mcp');
+  const [llmModel, setLlmModel] = useState<string>('');
+  const [llmBaseUrl, setLlmBaseUrl] = useState<string>('');
+  const [llmApiKey, setLlmApiKey] = useState<string>('');
+  const [llmKeyStoredEncrypted, setLlmKeyStoredEncrypted] = useState<boolean>(false);
+  const [detectedModels, setDetectedModels] = useState<string[]>([]);
+  const [detectingModels, setDetectingModels] = useState<boolean>(false);
+  const [testingLlm, setTestingLlm] = useState<boolean>(false);
+  const [llmTestResult, setLlmTestResult] = useState<{ ok: boolean; message: string; latencyMs?: number } | null>(null);
+  const [llmVision, setLlmVision] = useState<boolean>(true);
+  const [llmMaxSteps, setLlmMaxSteps] = useState<number>(30);
+  const [llmGuidanceMode, setLlmGuidanceMode] = useState<'do' | 'show'>('do');
   const [hasChanges, setHasChanges] = useState<boolean>(false);
   const [saved, setSaved] = useState<boolean>(false);
   const [testingPing, setTestingPing] = useState<boolean>(false);
@@ -103,6 +123,15 @@ export function OptionsApp() {
   const [missionSteps, setMissionSteps] = useState<string[]>([]);
   const [micStatus, setMicStatus] = useState<'idle' | 'granted' | 'denied'>('idle');
   const [showMicPromptCard, setShowMicPromptCard] = useState<boolean>(false);
+  const [replayRuns, setReplayRuns] = useState<any[]>([]);
+  const [sessionLedger, setSessionLedger] = useState<any[]>([]);
+  const [lifetimeTelemetry, setLifetimeTelemetry] = useState<any>({
+    totalRuns: 0, totalTokensUsed: 0, totalTokensSavedEst: 0, totalTimeSavedMsEst: 0, totalDurationMs: 0, totalClicks: 0, totalSteps: 0,
+  });
+  const [activeReplayId, setActiveReplayId] = useState<string | null>(null);
+  const [replayStepIdx, setReplayStepIdx] = useState<number>(0);
+  const [isPlayingReplay, setIsPlayingReplay] = useState<boolean>(false);
+  const [replaySpeed, setReplaySpeed] = useState<1 | 2>(1);
 
   const requestMicrophoneAccess = async () => {
     try {
@@ -128,6 +157,14 @@ export function OptionsApp() {
         'browserMode',
         'domainAllowlist',
         'domainBlocklist',
+        'llmProvider',
+        'llmModel',
+        'llmBaseUrl',
+        'llmApiKeyEnc',
+        'llmApiKey',
+        'llmVision',
+        'llmMaxSteps',
+        'llmGuidanceMode',
       ],
       (res) => {
         if (res.bridgeAuthToken) setAuthToken(res.bridgeAuthToken);
@@ -139,26 +176,125 @@ export function OptionsApp() {
         if (res.browserMode) setBrowserMode(res.browserMode);
         if (res.domainAllowlist) setAllowlist(res.domainAllowlist);
         if (res.domainBlocklist) setBlocklist(res.domainBlocklist);
+        if (res.llmProvider) setLlmProvider(res.llmProvider);
+        if (res.llmModel) setLlmModel(res.llmModel);
+        if (res.llmBaseUrl) setLlmBaseUrl(res.llmBaseUrl);
+        if (res.llmApiKeyEnc || res.llmApiKey) setLlmKeyStoredEncrypted(true);
+        if (typeof res.llmVision === 'boolean') setLlmVision(res.llmVision);
+        if (typeof res.llmMaxSteps === 'number') setLlmMaxSteps(res.llmMaxSteps);
+        if (res.llmGuidanceMode === 'show' || res.llmGuidanceMode === 'do') setLlmGuidanceMode(res.llmGuidanceMode);
       }
     );
+    chrome.runtime.sendMessage({ type: 'GET_REPLAY_HISTORY' }, (res) => {
+      if (res?.success) {
+        if (Array.isArray(res.runs)) {
+          setReplayRuns(res.runs);
+          if (res.runs[0]?.id) setActiveReplayId(res.runs[0].id);
+        }
+        if (res.lifetimeTelemetry) setLifetimeTelemetry(res.lifetimeTelemetry);
+        if (Array.isArray(res.sessionLedger)) setSessionLedger(res.sessionLedger);
+      }
+    });
+    const storageListener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area !== 'local') return;
+      if (changes.replayHistory?.newValue) setReplayRuns(changes.replayHistory.newValue);
+      if (changes.lifetimeTelemetry?.newValue) setLifetimeTelemetry(changes.lifetimeTelemetry.newValue);
+      if (changes.sessionLedger?.newValue) setSessionLedger(changes.sessionLedger.newValue);
+    };
+    chrome.storage.onChanged.addListener(storageListener);
+    return () => chrome.storage.onChanged.removeListener(storageListener);
   }, []);
 
-  const handleSave = () => {
-    chrome.storage.local.set(
+  useEffect(() => {
+    const activeRun = replayRuns.find((r) => r.id === activeReplayId) || replayRuns[0];
+    if (!isPlayingReplay || !activeRun?.steps?.length) return;
+    const t = setInterval(() => {
+      setReplayStepIdx((idx) => {
+        if (idx + 1 >= activeRun.steps.length) {
+          setIsPlayingReplay(false);
+          return idx;
+        }
+        return idx + 1;
+      });
+    }, replaySpeed === 2 ? 450 : 900);
+    return () => clearInterval(t);
+  }, [isPlayingReplay, replaySpeed, activeReplayId, replayRuns]);
+
+  const handleSave = async () => {
+    const payload: Record<string, unknown> = {
+      bridgeAuthToken: authToken.trim(),
+      bridgeWsPort: parseInt(wsPort, 10) || 7483,
+      bridgeTransport,
+      automationMode,
+      browserMode,
+      domainAllowlist: allowlist.trim(),
+      domainBlocklist: blocklist.trim(),
+      llmProvider,
+      llmModel: llmModel.trim(),
+      llmBaseUrl: llmBaseUrl.trim(),
+      llmVision,
+      llmMaxSteps,
+      llmGuidanceMode,
+    };
+    if (llmApiKey.trim()) {
+      payload.llmApiKeyEnc = await encryptSecret(llmApiKey.trim());
+      setLlmKeyStoredEncrypted(true);
+      setLlmApiKey('');
+    }
+    chrome.storage.local.set(payload, () => {
+      chrome.storage.local.remove('llmApiKey');
+      setSaved(true);
+      setHasChanges(false);
+      setTimeout(() => setSaved(false), 3000);
+      chrome.runtime.sendMessage({ type: 'RECONNECT' });
+    });
+  };
+
+  const handleDetectModels = () => {
+    setDetectingModels(true);
+    setLlmTestResult(null);
+    chrome.runtime.sendMessage(
       {
-        bridgeAuthToken: authToken.trim(),
-        bridgeWsPort: parseInt(wsPort, 10) || 7483,
-        bridgeTransport,
-        automationMode,
-        browserMode,
-        domainAllowlist: allowlist.trim(),
-        domainBlocklist: blocklist.trim(),
+        type: 'DETECT_LLM_MODELS',
+        provider: llmProvider,
+        baseUrl: llmBaseUrl.trim(),
+        apiKey: llmApiKey.trim(),
       },
-      () => {
-        setSaved(true);
-        setHasChanges(false);
-        setTimeout(() => setSaved(false), 3000);
-        chrome.runtime.sendMessage({ type: 'RECONNECT' });
+      (res) => {
+        setDetectingModels(false);
+        if (res?.ok && Array.isArray(res.models)) {
+          setDetectedModels(res.models);
+          if (!llmModel.trim() && res.models[0]) {
+            setLlmModel(res.models[0]);
+            setHasChanges(true);
+          }
+          setLlmTestResult({ ok: true, message: `Detected ${res.models.length} models` });
+        } else {
+          setLlmTestResult({ ok: false, message: res?.message || 'Failed to detect models' });
+        }
+      }
+    );
+  };
+
+  const handleTestLlm = () => {
+    setTestingLlm(true);
+    setLlmTestResult(null);
+    chrome.runtime.sendMessage(
+      {
+        type: 'TEST_LLM_CONNECTION',
+        provider: llmProvider,
+        baseUrl: llmBaseUrl.trim(),
+        model: llmModel.trim(),
+        apiKey: llmApiKey.trim(),
+      },
+      (res) => {
+        setTestingLlm(false);
+        if (res?.models?.length) setDetectedModels(res.models);
+        setLlmTestResult({
+          ok: !!res?.ok,
+          message: res?.message || 'Connection test failed',
+          latencyMs: res?.latencyMs,
+        });
       }
     );
   };
@@ -962,6 +1098,194 @@ export function OptionsApp() {
 
                 <div className="space-y-4">
                   <div className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                    Autonomous Brain (Voice / Skyvern Goal Loop)
+                  </div>
+                  <div className="p-4 rounded-xl bg-[#060a12] border border-slate-800 space-y-3">
+                    <p className="text-xs text-slate-400">
+                      Configure an optional LLM brain so speaking via Voice Mic or typing in Control Deck automatically runs Observe → Think → Click/Type → Verify loops inside Chrome/Brave.
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {([
+                        { id: 'mcp', label: 'MCP Inbox Only' },
+                        { id: 'ollama', label: 'Local Ollama (Free)' },
+                        { id: 'gemini', label: 'Gemini (BYOK)' },
+                        { id: 'openai', label: 'OpenAI / Custom' },
+                        { id: 'groq', label: 'Groq (Fast)' },
+                        { id: 'mistral', label: 'Mistral' },
+                        { id: 'cohere', label: 'Cohere' },
+                      ] as const).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setLlmProvider(p.id);
+                            setDetectedModels([]);
+                            setLlmTestResult(null);
+                            setHasChanges(true);
+                          }}
+                          className={`px-3 py-2 rounded-lg text-xs font-semibold border transition ${
+                            llmProvider === p.id
+                              ? 'bg-cyan-950/70 border-cyan-400/60 text-cyan-200'
+                              : 'bg-[#0b101e] border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    {llmProvider !== 'mcp' && (
+                      <div className="space-y-3 pt-1">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              list="drishti-detected-models"
+                              value={llmModel}
+                              onChange={(e) => { setLlmModel(e.target.value); setHasChanges(true); }}
+                              placeholder={
+                                llmProvider === 'gemini'
+                                  ? 'gemini-2.5-flash'
+                                  : llmProvider === 'groq'
+                                  ? 'llama-3.3-70b-versatile'
+                                  : llmProvider === 'mistral'
+                                  ? 'mistral-small-latest'
+                                  : llmProvider === 'cohere'
+                                  ? 'command-a-03-2025'
+                                  : llmProvider === 'openai'
+                                  ? 'gpt-4o-mini'
+                                  : 'qwen2.5:7b'
+                              }
+                              className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#0b101e] border border-slate-800 text-xs text-white focus:border-cyan-500 outline-none"
+                            />
+                            <datalist id="drishti-detected-models">
+                              {detectedModels.map((m) => (
+                                <option key={m} value={m} />
+                              ))}
+                            </datalist>
+                          </div>
+                          <input
+                            type="text"
+                            value={llmBaseUrl}
+                            onChange={(e) => { setLlmBaseUrl(e.target.value); setHasChanges(true); }}
+                            placeholder={
+                              llmProvider === 'ollama'
+                                ? 'http://127.0.0.1:11434'
+                                : llmProvider === 'gemini'
+                                ? 'https://generativelanguage.googleapis.com/v1beta'
+                                : llmProvider === 'groq'
+                                ? 'https://api.groq.com/openai/v1'
+                                : llmProvider === 'mistral'
+                                ? 'https://api.mistral.ai/v1'
+                                : llmProvider === 'cohere'
+                                ? 'https://api.cohere.ai/compatibility/v1'
+                                : 'https://api.openai.com/v1 (or custom)'
+                            }
+                            className="px-3 py-2 rounded-lg bg-[#0b101e] border border-slate-800 text-xs text-white focus:border-cyan-500 outline-none"
+                          />
+                          {llmProvider !== 'ollama' && (
+                            <input
+                              type="password"
+                              value={llmApiKey}
+                              onChange={(e) => { setLlmApiKey(e.target.value); setHasChanges(true); }}
+                              placeholder={llmKeyStoredEncrypted ? '•••••••• (AES-GCM Encrypted)' : 'Paste API Key (AES-GCM Encrypted)'}
+                              className="px-3 py-2 rounded-lg bg-[#0b101e] border border-slate-800 text-xs text-white focus:border-cyan-500 outline-none"
+                            />
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={detectingModels}
+                            onClick={handleDetectModels}
+                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-cyan-300 disabled:opacity-50"
+                          >
+                            {detectingModels ? 'Detecting...' : 'Detect Models'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={testingLlm}
+                            onClick={handleTestLlm}
+                            className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-xs font-semibold text-cyan-200 disabled:opacity-50"
+                          >
+                            {testingLlm ? 'Testing...' : 'Test Connection'}
+                          </button>
+                          {llmKeyStoredEncrypted && llmProvider !== 'ollama' && (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
+                              <Lock className="w-3 h-3" />
+                              AES-GCM Vault
+                            </span>
+                          )}
+                          {llmTestResult && (
+                            <span className={`text-[11px] font-medium ${llmTestResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {llmTestResult.message}
+                            </span>
+                          )}
+                        </div>
+                        {detectedModels.length > 0 && (
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] text-slate-400 shrink-0">Detected ({detectedModels.length}):</span>
+                            <select
+                              value={llmModel}
+                              onChange={(e) => { setLlmModel(e.target.value); setHasChanges(true); }}
+                              className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#0b101e] border border-slate-800 text-xs text-white outline-none focus:border-cyan-500"
+                            >
+                              {detectedModels.map((m) => (
+                                <option key={m} value={m}>{m}</option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-800/70">
+                          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={llmVision}
+                              onChange={(e) => { setLlmVision(e.target.checked); setHasChanges(true); }}
+                              className="rounded border-slate-700 bg-[#0b101e] text-cyan-500"
+                            />
+                            <span>Send Page Screenshot to Vision LLM (recommended)</span>
+                          </label>
+                          <div className="flex items-center gap-2 text-xs text-slate-400">
+                            <span>Mode:</span>
+                            {[
+                              { id: 'do' as const, label: 'Do It' },
+                              { id: 'show' as const, label: 'Show Me' },
+                            ].map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => { setLlmGuidanceMode(m.id); setHasChanges(true); }}
+                                className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                  llmGuidanceMode === m.id
+                                    ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-300'
+                                    : 'bg-[#0b101e] border-slate-800 text-slate-400 hover:border-slate-700'
+                                }`}
+                              >
+                                {m.label}
+                              </button>
+                            ))}
+                            <span className="ml-2">Max Steps:</span>
+                            {[15, 30, 45].map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => { setLlmMaxSteps(n); setHasChanges(true); }}
+                                className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                  llmMaxSteps === n
+                                    ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
+                                    : 'bg-[#0b101e] border-slate-800 text-slate-400 hover:border-slate-700'
+                                }`}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="text-xs font-bold text-slate-300 uppercase tracking-wider">
                     Browser Profile Mode
                   </div>
 
@@ -1103,23 +1427,189 @@ export function OptionsApp() {
               </div>
             )}
 
-            {/* Tab 4: Diagnostics */}
+            {/* Tab 4: Diagnostics, Video Replay & Permanent Impact Telemetry */}
             {activeTab === 'diagnostics' && (
-              <div className="card-linear rounded-2xl p-6 space-y-6 animate-in fade-in duration-200">
-                <div className="border-b border-slate-800/80 pb-5">
-                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-                    <Activity className="w-5 h-5 text-cyan-400" />
-                    System Diagnostics & Agent Configurations
-                  </h2>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Verified configuration templates for your connected AI clients.
-                  </p>
+              <div className="space-y-6 animate-in fade-in duration-200">
+                {/* Permanent Lifetime Impact Cards (Never Auto-Deleted) */}
+                <div className="card-linear rounded-2xl p-6 space-y-5">
+                  <div className="border-b border-slate-800/80 pb-4 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                        <Activity className="w-5 h-5 text-cyan-400" />
+                        Lifetime Impact Telemetry &amp; Video Replay Studio
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-1">
+                        Permanent session ledger (never auto-deleted) + rolling 5-run widescreen video replay.
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                      PERSISTENT STORAGE ACTIVE
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+                    <div className="p-3.5 rounded-xl bg-[#060a12] border border-slate-800/90">
+                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5"><Play className="w-3.5 h-3.5 text-cyan-400" /> Total Sessions</div>
+                      <div className="text-xl font-extrabold text-white mt-1">{lifetimeTelemetry.totalRuns || 0}</div>
+                      <div className="text-[10px] text-slate-500">{lifetimeTelemetry.totalSteps || 0} total steps</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-[#060a12] border border-slate-800/90">
+                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5"><Zap className="w-3.5 h-3.5 text-amber-400" /> Tokens Saved</div>
+                      <div className="text-xl font-extrabold text-emerald-400 mt-1">{(lifetimeTelemetry.totalTokensSavedEst || 0).toLocaleString()}</div>
+                      <div className="text-[10px] text-slate-500">{(lifetimeTelemetry.totalTokensUsed || 0).toLocaleString()} used</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-[#060a12] border border-slate-800/90">
+                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5"><Clock className="w-3.5 h-3.5 text-cyan-400" /> Time Saved</div>
+                      <div className="text-xl font-extrabold text-cyan-300 mt-1">{((lifetimeTelemetry.totalTimeSavedMsEst || 0) / 1000).toFixed(1)}s</div>
+                      <div className="text-[10px] text-slate-500">{((lifetimeTelemetry.totalDurationMs || 0) / 1000).toFixed(1)}s run time</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-[#060a12] border border-slate-800/90">
+                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5"><MousePointer2 className="w-3.5 h-3.5 text-purple-400" /> Clicks Executed</div>
+                      <div className="text-xl font-extrabold text-white mt-1">{lifetimeTelemetry.totalClicks || 0}</div>
+                      <div className="text-[10px] text-slate-500">CDP + Shadow Cursor</div>
+                    </div>
+                  </div>
+
+                  {/* Widescreen Video Replay Player + Session Ledger */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                    <div className="lg:col-span-7 space-y-3">
+                      {replayRuns.length === 0 ? (
+                        <div className="h-64 rounded-xl border border-dashed border-slate-800 bg-[#060a12] flex items-center justify-center text-xs text-slate-500 px-6 text-center">
+                          Run any MCP, CLI, or Control Deck task to watch its widescreen video-like replay here.
+                        </div>
+                      ) : (() => {
+                        const activeRun = replayRuns.find((r) => r.id === activeReplayId) || replayRuns[0];
+                        const step = activeRun?.steps?.[Math.min(replayStepIdx, Math.max(0, (activeRun.steps?.length || 1) - 1))];
+                        const frameSrc = step?.frameDataUrl || [...(activeRun?.steps || [])].slice(0, replayStepIdx + 1).reverse().find((s: any) => s.frameDataUrl)?.frameDataUrl;
+                        const vw = step?.viewportW || 1280;
+                        const vh = step?.viewportH || 720;
+                        const cursorLeft = step?.x ? `${Math.min(96, Math.max(4, (step.x / vw) * 100))}%` : '50%';
+                        const cursorTop = step?.y ? `${Math.min(94, Math.max(6, (step.y / vh) * 100))}%` : '50%';
+                        const fxPct = step?.fromX ? Math.min(96, Math.max(4, (step.fromX / vw) * 100)) : 50;
+                        const fyPct = step?.fromY ? Math.min(94, Math.max(6, (step.fromY / vh) * 100)) : 50;
+                        const txPct = step?.x ? Math.min(96, Math.max(4, (step.x / vw) * 100)) : 50;
+                        const tyPct = step?.y ? Math.min(94, Math.max(6, (step.y / vh) * 100)) : 50;
+                        const boxStyle = step?.rect && step.rect.w > 0 && step.rect.h > 0
+                          ? {
+                              left: `${Math.max(0, (step.rect.x / vw) * 100)}%`,
+                              top: `${Math.max(0, (step.rect.y / vh) * 100)}%`,
+                              width: `${Math.min(100, (step.rect.w / vw) * 100)}%`,
+                              height: `${Math.min(100, (step.rect.h / vh) * 100)}%`,
+                            }
+                          : null;
+                        return (
+                          <div className="space-y-2.5">
+                            <div className="flex gap-1.5 overflow-x-auto pb-1">
+                              {replayRuns.map((run: any, idx: number) => (
+                                <button
+                                  key={run.id}
+                                  onClick={() => { setActiveReplayId(run.id); setReplayStepIdx(0); setIsPlayingReplay(false); }}
+                                  className={`chip-interactive px-2.5 py-1 rounded-xl text-[11px] font-semibold border shrink-0 ${
+                                    run.id === activeRun.id
+                                      ? 'bg-cyan-950/80 border-cyan-400/50 text-cyan-200'
+                                      : 'bg-[#060a12] border-slate-800 text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  #{idx + 1} · {String(run.title || 'Run').slice(0, 22)}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="relative rounded-xl overflow-hidden outline outline-1 -outline-offset-1 outline-white/10 bg-[#060a12] h-72 flex items-center justify-center">
+                              {frameSrc ? (
+                                <img src={frameSrc} alt="Replay frame" className="w-full h-full object-cover" />
+                              ) : (
+                                <span className="text-xs text-slate-600">No frame captured for this step</span>
+                              )}
+                              {boxStyle && (
+                                <div
+                                  className="absolute pointer-events-none border-2 border-cyan-400 bg-cyan-400/15 rounded shadow-[0_0_16px_rgba(34,211,238,0.7)] transition-all duration-300"
+                                  style={boxStyle}
+                                />
+                              )}
+                              {step?.x !== undefined && (
+                                <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
+                                  <path
+                                    d={`M ${fxPct} ${fyPct} Q ${(fxPct + txPct) / 2} ${Math.max(4, Math.min(fyPct, tyPct) - 10)} ${txPct} ${tyPct}`}
+                                    fill="none"
+                                    stroke="rgba(34, 211, 238, 0.85)"
+                                    strokeWidth="1.2"
+                                    strokeDasharray="2.5 1.5"
+                                  />
+                                </svg>
+                              )}
+                              {step && (
+                                <div
+                                  className="absolute pointer-events-none transition-all duration-300 -translate-x-1/2 -translate-y-1/2"
+                                  style={{ left: cursorLeft, top: cursorTop }}
+                                >
+                                  <div className="w-7 h-7 rounded-full border-2 border-cyan-400 bg-cyan-400/20 animate-ping absolute -inset-1" />
+                                  <MousePointer2 className="w-5 h-5 text-cyan-300 drop-shadow" />
+                                </div>
+                              )}
+                              {step && (
+                                <div className="absolute bottom-2 left-2 right-2 px-3 py-1.5 rounded-lg bg-black/80 backdrop-blur-md text-[11px] text-slate-100 flex items-center justify-between gap-2 tabular-nums">
+                                  <span className="truncate font-mono">{step.step}/{activeRun.steps.length} · {step.action} → {step.target}</span>
+                                  <span className="text-cyan-300 shrink-0">{step.ms}ms · ~{step.tokensEst}t</span>
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button onClick={() => { setIsPlayingReplay(false); setReplayStepIdx((i) => Math.max(0, i - 1)); }} className="btn-interactive p-1.5 rounded-lg bg-[#060a12] border border-slate-800 text-slate-300 hover:text-white"><ChevronLeft className="w-4 h-4" /></button>
+                              <button
+                                onClick={() => { if (!isPlayingReplay && replayStepIdx + 1 >= activeRun.steps.length) setReplayStepIdx(0); setIsPlayingReplay(!isPlayingReplay); }}
+                                className="btn-interactive px-3 py-1.5 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/50 text-cyan-200 text-xs font-bold flex items-center gap-1.5"
+                              >
+                                {isPlayingReplay ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                                {isPlayingReplay ? 'Pause' : 'Play'}
+                              </button>
+                              <button onClick={() => { setIsPlayingReplay(false); setReplayStepIdx((i) => Math.min(activeRun.steps.length - 1, i + 1)); }} className="btn-interactive p-1.5 rounded-lg bg-[#060a12] border border-slate-800 text-slate-300 hover:text-white"><ChevronRight className="w-4 h-4" /></button>
+                              <input type="range" min={0} max={Math.max(0, activeRun.steps.length - 1)} value={replayStepIdx} onChange={(e) => { setIsPlayingReplay(false); setReplayStepIdx(Number(e.target.value)); }} className="flex-1 accent-cyan-400 h-1.5" />
+                              <button onClick={() => setReplaySpeed(replaySpeed === 1 ? 2 : 1)} className="btn-interactive px-2.5 py-1 rounded-lg bg-[#060a12] border border-slate-800 text-slate-300 text-xs font-mono tabular-nums">{replaySpeed}x</button>
+                              <button onClick={() => { void exportReplayToWebM(activeRun); }} className="btn-interactive px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 shrink-0"><Download className="w-3.5 h-3.5" />Export .webm</button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+
+                    <div className="lg:col-span-5 bg-[#060a12] border border-slate-800/90 rounded-xl p-3 flex flex-col max-h-[360px]">
+                      <div className="text-xs font-bold text-white mb-2 flex items-center justify-between">
+                        <span>Permanent Session Ledger ({sessionLedger.length})</span>
+                        <span className="text-[10px] text-emerald-400 font-normal">Never Auto-Deleted</span>
+                      </div>
+                      <div className="space-y-2 overflow-y-auto pr-1 flex-1 tabular-nums">
+                        {sessionLedger.length === 0 ? (
+                          <div className="text-[11px] text-slate-500 py-8 text-center">No sessions recorded yet.</div>
+                        ) : sessionLedger.map((item: any) => (
+                          <div key={item.id} className="p-2.5 rounded-lg bg-[#0b101e] border border-slate-800/80 text-[11px] space-y-1">
+                            <div className="text-white font-semibold truncate">{item.title || 'Browser Run'}</div>
+                            <div className="text-[10px] text-slate-500 truncate">{item.url}</div>
+                            <div className="flex items-center justify-between text-[10px] pt-0.5">
+                              <span className="text-emerald-400">~{item.tokensSavedEst}t saved ({item.tokensUsed}t used)</span>
+                              <span className="text-cyan-300">~{(item.timeSavedMsEst / 1000).toFixed(1)}s saved</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="space-y-4 text-xs font-mono">
-                  <div className="space-y-2">
-                    <span className="font-bold text-slate-300 font-sans">Antigravity / Claude Code / Cursor Config:</span>
-                    <pre className="p-4 rounded-xl bg-[#060a12] border border-slate-800 text-cyan-300 overflow-x-auto text-[11px] leading-relaxed">
+                <div className="card-linear rounded-2xl p-6 space-y-4">
+                  <div className="border-b border-slate-800/80 pb-4">
+                    <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                      <Terminal className="w-5 h-5 text-cyan-400" />
+                      Agent MCP Configuration
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Verified configuration template for Antigravity, Claude Code, Cursor, OpenCode &amp; Codex.
+                    </p>
+                  </div>
+
+                  <div className="space-y-4 text-xs font-mono">
+                    <div className="space-y-2">
+                      <span className="font-bold text-slate-300 font-sans">Antigravity / Claude Code / Cursor Config:</span>
+                      <pre className="p-4 rounded-xl bg-[#060a12] border border-slate-800 text-cyan-300 overflow-x-auto text-[11px] leading-relaxed">
 {JSON.stringify(
   {
     mcpServers: {
@@ -1129,6 +1619,7 @@ export function OptionsApp() {
         env: {
           BRIDGE_AUTH_TOKEN: authToken || 'YOUR_AUTH_TOKEN',
           BRIDGE_WS_URL: `ws://127.0.0.1:${wsPort}`,
+          DRISHTI_LAZY_TOOLS: '1',
         },
       },
     },
@@ -1136,7 +1627,8 @@ export function OptionsApp() {
   null,
   2
 )}
-                    </pre>
+                      </pre>
+                    </div>
                   </div>
                 </div>
               </div>

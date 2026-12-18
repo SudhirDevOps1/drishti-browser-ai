@@ -31,6 +31,7 @@ export const ALL_MCP_TOOL_NAMES = [
   'browser_new_tab',
   'browser_switch_tab',
   'browser_close_tab',
+  'browser_close_created_tabs',
   'browser_group_tabs',
   'browser_use_tab',
   'browser_click',

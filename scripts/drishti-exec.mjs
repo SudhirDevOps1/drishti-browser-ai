@@ -228,6 +228,9 @@ Commands:
   new_tab [url]              Open a new tab (optionally at URL)
   use_tab <tabId>            Pin commands to a specific tabId
   switch_tab <tabId>         Switch active browser tab
+  close_created_tabs         Close all temporary tabs created during the mission (call only when final task finishes)
+  replay_start [title]       Start 1 continuous mission video replay across multiple batches
+  replay_flush               Finalize & save the active mission video replay
   screenshot [file.png]      Capture high-resolution screenshot
   print_pdf [file.pdf]       Save current page as A4 PDF
   wait_download [timeoutMs]  Wait for active browser download to complete and return file path
@@ -332,6 +335,25 @@ Commands:
 
       case 'extract_structured': {
         const res = await executeBridgeCommand('EXTRACT_STRUCTURED');
+        printOut(res);
+        break;
+      }
+
+      case 'close_created_tabs': {
+        const res = await executeBridgeCommand('CLOSE_CREATED_TABS', {});
+        printOut(res);
+        break;
+      }
+
+      case 'replay_start': {
+        const title = args.slice(1).join(' ').trim() || 'Mission Replay';
+        const res = await executeBridgeCommand('REPLAY_START', { title });
+        printOut(res);
+        break;
+      }
+
+      case 'replay_flush': {
+        const res = await executeBridgeCommand('REPLAY_FLUSH', {});
         printOut(res);
         break;
       }
@@ -499,7 +521,8 @@ Commands:
           wait_idle: 'WAIT_IDLE', screenshot: 'SCREENSHOT', verify: 'VERIFY_ACTION',
           evaluate: 'EVALUATE', read: 'READ_PAGE', grep: 'GREP_PAGE', scroll: 'SCROLL',
           scroll_into_view: 'SCROLL_INTO_VIEW', print_pdf: 'PRINT_PDF',
-          new_tab: 'NEW_TAB', use_tab: 'USE_TAB', switch_tab: 'SWITCH_TAB',
+          new_tab: 'NEW_TAB', use_tab: 'USE_TAB', switch_tab: 'SWITCH_TAB', close_tab: 'CLOSE_TAB',
+          close_created_tabs: 'CLOSE_CREATED_TABS', replay_start: 'REPLAY_START', replay_flush: 'REPLAY_FLUSH',
           wait_download: 'WAIT_DOWNLOAD', download: 'DOWNLOAD_MEDIA',
           axtree: 'AXTREE', webmcp_discover: 'WEBMCP_DISCOVER',
           webmcp_call: 'WEBMCP_CALL', extract_structured: 'EXTRACT_STRUCTURED',
@@ -519,6 +542,9 @@ Commands:
         };
         let prevUrl = '';
         let prevTitle = '';
+        const createdTabIds = [];
+        let activeBatchTabId = parsed.tabId;
+        const closeCreatedTabs = Boolean(parsed.closeCreatedTabs || parsed.autoClose);
         for (let i = 0; i < steps.length; i++) {
           const step = steps[i];
           const action = String(step.action || '').toLowerCase();
@@ -529,10 +555,16 @@ Commands:
             continue;
           }
           const params = interpolate({ ...(step.params || {}) });
-          if (parsed.tabId && !params.tabId) params.tabId = parsed.tabId;
+          if (!params.tabId && activeBatchTabId) params.tabId = activeBatchTabId;
           const t0 = Date.now();
           try {
             const r = (await executeBridgeCommand(bridgeAction, params, 30000)) || {};
+            if (action === 'new_tab' && typeof r.tabId === 'number') {
+              activeBatchTabId = r.tabId;
+              createdTabIds.push(r.tabId);
+            } else if ((action === 'use_tab' || action === 'switch_tab') && typeof params.tabId === 'number') {
+              activeBatchTabId = params.tabId;
+            }
             if (step.saveAs) {
               const captured = r.value ?? r.url ?? r.filename ?? r.text ?? r.markdown ?? r.tabId ?? '';
               vars[step.saveAs] = typeof captured === 'string' ? captured : JSON.stringify(captured);
@@ -575,8 +607,24 @@ Commands:
           }
         }
         const allOk = results.every((x) => x.ok);
+        if (closeCreatedTabs && allOk && createdTabIds.length > 0) {
+          for (const tid of createdTabIds) {
+            await executeBridgeCommand('CLOSE_TAB', { tabId: tid }, 5000).catch(() => {});
+          }
+        }
         const totalMs = results.reduce((s, x) => s + x.ms, 0);
-        printOut({ ok: allOk, steps: results.length, totalMs, results });
+        const tokensEst = Math.ceil((rawJson.length + JSON.stringify(results).length) / 4);
+        const tokensSavedEst = Math.max(0, Math.round(tokensEst * 1.6));
+        const timeSavedMsEst = Math.max(1500, results.length * 4200 - totalMs);
+        printOut({
+          ok: allOk,
+          steps: results.length,
+          totalMs,
+          ...(closeCreatedTabs && allOk && createdTabIds.length > 0 ? { closedTabIds: createdTabIds } : {}),
+          ...(!allOk && createdTabIds.length > 0 ? { keptOpenTabIds: createdTabIds } : {}),
+          telemetry: { tokensEst, tokensSavedEst, timeSavedMsEst },
+          results,
+        });
         break;
       }
 

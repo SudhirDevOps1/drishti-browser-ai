@@ -35,6 +35,10 @@ const StepSchema = z.object({
     'new_tab',
     'use_tab',
     'switch_tab',
+    'close_tab',
+    'close_created_tabs',
+    'replay_start',
+    'replay_flush',
     'wait_download',
     'download',
     'axtree',
@@ -51,6 +55,7 @@ const RunSchema = z.object({
   steps: z.array(StepSchema).min(1).max(20).describe('Ordered sequence of actions. Max 20 steps, 30s total.'),
   tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
   stopOnError: z.boolean().optional().describe('Stop sequence on first error. Default: true.'),
+  closeCreatedTabs: z.boolean().optional().describe('Automatically close any tabs created by new_tab in this run after completion. Default: false.'),
   goal: z.string().optional().describe('Optional goal label; when set and all steps succeed, auto-saves workflow to SQLite cache.'),
 });
 
@@ -83,6 +88,10 @@ const ACTION_MAP: Record<string, string> = {
   new_tab: 'NEW_TAB',
   use_tab: 'USE_TAB',
   switch_tab: 'SWITCH_TAB',
+  close_tab: 'CLOSE_TAB',
+  close_created_tabs: 'CLOSE_CREATED_TABS',
+  replay_start: 'REPLAY_START',
+  replay_flush: 'REPLAY_FLUSH',
   wait_download: 'WAIT_DOWNLOAD',
   download: 'DOWNLOAD_MEDIA',
   axtree: 'AXTREE',
@@ -133,6 +142,10 @@ export const COMPOSITE_TOOLS = [
                   'new_tab',
                   'use_tab',
                   'switch_tab',
+                  'close_tab',
+                  'close_created_tabs',
+                  'replay_start',
+                  'replay_flush',
                   'wait_download',
                   'download',
                   'axtree',
@@ -150,6 +163,7 @@ export const COMPOSITE_TOOLS = [
         },
         tabId: { type: 'number', description: 'Target tab ID.' },
         stopOnError: { type: 'boolean', description: 'Stop on first error. Default: true.' },
+        closeCreatedTabs: { type: 'boolean', description: 'Close tabs opened via new_tab once the run finishes.' },
         goal: { type: 'string', description: 'Optional goal name to auto-cache this flow in SQLite on success.' },
       },
       required: ['steps'],
@@ -209,9 +223,11 @@ export async function handleCompositeTool(
 
   if (name !== 'browser_run') return undefined;
 
-  const { steps, tabId, stopOnError = true, goal } = RunSchema.parse(args ?? {});
+  const { steps, tabId, stopOnError = true, closeCreatedTabs = false, goal } = RunSchema.parse(args ?? {});
   const deadline = Date.now() + 30_000;
   const results: Array<{ step: number; action: string; ok: boolean; diff?: unknown; error?: string; ms: number }> = [];
+  const createdTabIds: number[] = [];
+  let activeRunTabId = tabId;
   const vars: Record<string, string> = {};
   const interpolate = (val: unknown): unknown => {
     if (typeof val === 'string') {
@@ -250,12 +266,18 @@ export async function handleCompositeTool(
         }
       } catch {}
     }
-    const payload = tabId ? { ...resolvedParams, tabId } : resolvedParams;
+    const payload = resolvedParams.tabId ? resolvedParams : activeRunTabId ? { ...resolvedParams, tabId: activeRunTabId } : resolvedParams;
     const t0 = Date.now();
     try {
       const result = await bridge.sendCommand(bridgeAction, payload);
       const ms = Date.now() - t0;
       const r = (result && typeof result === 'object' ? result : {}) as Record<string, unknown>;
+      if (action === 'new_tab' && typeof r.tabId === 'number') {
+        activeRunTabId = r.tabId;
+        createdTabIds.push(r.tabId);
+      } else if ((action === 'use_tab' || action === 'switch_tab') && typeof resolvedParams.tabId === 'number') {
+        activeRunTabId = resolvedParams.tabId;
+      }
       if (saveAs) {
         const captured = r.value ?? r.url ?? r.filename ?? r.text ?? r.markdown ?? r.tabId ?? '';
         vars[saveAs] = typeof captured === 'string' ? captured : JSON.stringify(captured);
@@ -344,6 +366,24 @@ export async function handleCompositeTool(
     }
   }
 
+  if (closeCreatedTabs && allOk && createdTabIds.length > 0) {
+    for (const tid of createdTabIds) {
+      await bridge.sendCommand('CLOSE_TAB', { tabId: tid }).catch(() => {});
+    }
+  }
+
   const totalMs = results.reduce((s, r) => s + r.ms, 0);
-  return ok({ ok: allOk, steps: results.length, totalMs, cached: Boolean(allOk && goal && store), results });
+  const summaryPayload = {
+    ok: allOk,
+    steps: results.length,
+    totalMs,
+    cached: Boolean(allOk && goal && store),
+    ...(closeCreatedTabs && allOk && createdTabIds.length > 0 ? { closedTabIds: createdTabIds } : {}),
+    ...(!allOk && createdTabIds.length > 0 ? { keptOpenTabIds: createdTabIds } : {}),
+    results,
+  };
+  const tokensEst = Math.ceil((JSON.stringify(args ?? {}).length + JSON.stringify(summaryPayload).length) / 4);
+  const tokensSavedEst = Math.max(0, Math.round(tokensEst * 1.6));
+  const timeSavedMsEst = Math.max(1500, results.length * 4200 - totalMs);
+  return ok({ ...summaryPayload, telemetry: { tokensEst, tokensSavedEst, timeSavedMsEst } });
 }

@@ -6,6 +6,10 @@ import { ALL_TOOLS } from '../../apps/mcp-server/src/tools/index.js';
 import { ALL_MCP_TOOL_NAMES } from '../../packages/mcp-tools/src/index.js';
 import { MemoryStore, containsSensitiveData } from '../../apps/mcp-server/src/db/memory-store.js';
 import { auditLog, readAuditLog } from '../../apps/mcp-server/src/audit-logger.js';
+import { detectTaskIntent, parsePlannerJson } from '../../apps/chrome-extension/src/background/autonomous-planner.js';
+import { redactSecrets } from '../../apps/chrome-extension/src/utils/secret-vault.js';
+import { cleanSpeechText, pickBestVoice } from '../../apps/chrome-extension/src/utils/voice-engine.js';
+import { splitMarkdownSegments } from '../../apps/chrome-extension/src/components/MarkdownCodeView.js';
 
 const ROOT = process.cwd();
 const bgSource = readFileSync(join(ROOT, 'apps/chrome-extension/src/background/background.ts'), 'utf8');
@@ -61,6 +65,7 @@ describe('Tool Dispatch & Registry Parity', () => {
       browser_new_tab: 'NEW_TAB',
       browser_switch_tab: 'SWITCH_TAB',
       browser_close_tab: 'CLOSE_TAB',
+      browser_close_created_tabs: 'CLOSE_CREATED_TABS',
       browser_group_tabs: 'GROUP_TABS',
       browser_use_tab: 'USE_TAB',
       browser_click: 'CLICK',
@@ -283,6 +288,74 @@ describe('Safety, PII Redaction & Audit Log', () => {
     expect(cliSrc).toContain("case 'batch':");
     expect(cliSrc).toContain("case 'doctor':");
     expect(cliSrc).toContain('executeViaNamedPipe');
+
+    // Rolling 5-run replay history FIFO auto-delete & Sidepanel player
+    expect(bgSource).toContain('MAX_REPLAY_RUNS = 5');
+    expect(bgSource).toContain('async function recordReplayStep');
+    expect(bgSource).toContain('lastReplayCursorByTab');
+    expect(compositeTools).toContain('closeCreatedTabs');
+    expect(compositeTools).toContain('keptOpenTabIds');
+    expect(cliSrc).toContain('closeCreatedTabs');
+    expect(cliSrc).toContain('keptOpenTabIds');
+    expect(bgSource).toContain('async function closeAllCreatedTabs');
+    expect(bgSource).toContain('preFrameByTab');
+    expect(bgSource).toContain('REPLAY_START');
+    expect(bgSource).toContain('REPLAY_FLUSH');
+    expect(bgSource).toContain('MAX_REPLAY_FRAMES = 24');
+    expect(bgSource).toContain("msg.type === 'GET_REPLAY_HISTORY'");
+    expect(bgSource).toContain('planNextAction');
+    expect(bgSource).toContain("msg.type === 'AUTONOMOUS_HUMAN_RESPONSE'");
+    expect(bgSource).toContain("msg.type === 'AUTONOMOUS_REDIRECT'");
+    expect(bgSource).toContain('DRISHTI_SHOW_SPOTLIGHT');
+    expect(bgSource).toContain('TEST_LLM_CONNECTION');
+    expect(bgSource).toContain('DETECT_LLM_MODELS');
+    expect(bgSource).toContain('decryptSecret');
+    expect(redactSecrets('Bearer sk-1234567890abcdef')).not.toContain('sk-1234567890abcdef');
+    const optionsSrc = readFileSync(join(ROOT, 'apps/chrome-extension/src/options/options.tsx'), 'utf8');
+    expect(optionsSrc).toContain('encryptSecret');
+    expect(optionsSrc).toContain('Detect Models');
+    expect(optionsSrc).toContain('Test Connection');
+    expect(optionsSrc).toContain('api.groq.com/openai/v1');
+    expect(optionsSrc).toContain('api.mistral.ai/v1');
+    expect(optionsSrc).toContain('api.cohere.ai/compatibility/v1');
+    expect(bgSource).toContain('captureVisibleTab');
+    const contentSrc = readFileSync(join(ROOT, 'apps/chrome-extension/src/content/content.ts'), 'utf8');
+    expect(contentSrc).toContain('DRISHTI_SHOW_SPOTLIGHT');
+    const parsed = parsePlannerJson('```json\n{"thought":"Click login","action":"click","params":{"ref":"@e5"},"saveMemory":"Found price $10"}\n```');
+    expect(parsed.action).toBe('click');
+    expect(parsed.params.ref).toBe('@e5');
+    expect(parsed.saveMemory).toBe('Found price $10');
+    const humanGate = parsePlannerJson('{"thought":"OTP needed","action":"ask_human","params":{"prompt":"Enter OTP"}}');
+    expect(humanGate.action).toBe('ask_human');
+    expect(humanGate.params.prompt).toBe('Enter OTP');
+    const proseWrapped = parsePlannerJson('The user wants to open GitHub:\n```json\n{"thought":"Nav","action":"navigate","params":{"url":"https://github.com/trending"}}\n```');
+    expect(proseWrapped.action).toBe('navigate');
+    expect(proseWrapped.params.url).toBe('https://github.com/trending');
+    const longSummary = 'A'.repeat(1200);
+    const longParsed = parsePlannerJson(JSON.stringify({ thought: 'Explain', action: 'done', params: {}, summary: longSummary }));
+    expect(longParsed.summary?.length).toBe(1200);
+    const pickedHindi = pickBestVoice(
+      [{ name: 'Microsoft David', lang: 'en-US' }, { name: 'Google हिन्दी', lang: 'hi-IN' }],
+      'hi-IN'
+    );
+    expect(pickedHindi?.name).toBe('Google हिन्दी');
+    expect(cleanSpeechText('**Hello** https://example.com `world`')).toBe('Hello world');
+    expect(detectTaskIntent('ek modern HTML calculator likho')).toBe('chat');
+    expect(detectTaskIntent('youtube open kro aur song play kro')).toBe('agent');
+    expect(detectTaskIntent('is tab ko summarize kro', true)).toBe('chat');
+    const mdSegs = splitMarkdownSegments('Here is HTML:\n```html\n<h1>Hi</h1>\n```\nDone');
+    expect(mdSegs.length).toBe(3);
+    expect(mdSegs[1].type).toBe('code');
+    expect(mdSegs[1].lang).toBe('html');
+    const sidepanelSrc = readFileSync(join(ROOT, 'apps/chrome-extension/src/sidepanel/sidepanel.tsx'), 'utf8');
+    expect(sidepanelSrc).toContain('Session Replay (Last');
+    expect(sidepanelSrc).toContain('AUTONOMOUS_BRAIN_STATUS');
+    expect(sidepanelSrc).toContain('AUTONOMOUS_REDIRECT');
+    expect(sidepanelSrc).toContain('tokensSavedEst');
+    const fifo = (prev: string[], id: string) => [id, ...prev].slice(0, 5);
+    let runs: string[] = [];
+    for (let i = 1; i <= 6; i++) runs = fifo(runs, `run-${i}`);
+    expect(runs).toEqual(['run-6', 'run-5', 'run-4', 'run-3', 'run-2']);
 
     // Selector precision: repo link filter excludes /topics/, /search/, and nav links
     const filterRepoLinks = (links: Array<{ href: string; inNav: boolean }>) =>

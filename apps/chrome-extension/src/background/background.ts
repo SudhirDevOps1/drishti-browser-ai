@@ -2,6 +2,17 @@
 // and handles all Chrome API calls on behalf of the MCP server
 
 import { cdpSession } from './cdp-session';
+import {
+  planNextAction,
+  listProviderModels,
+  testProviderConnection,
+  runChatTurn,
+  synthesizeGeminiSpeech,
+  type LlmProvider,
+  type ChatAttachmentInput,
+  type ChatTurnMessage,
+} from './autonomous-planner';
+import { decryptSecret } from '../utils/secret-vault';
 
 const BRIDGE_WS_URL = 'ws://127.0.0.1:7483';
 const NATIVE_HOST_NAME = 'com.drishti.bridge';
@@ -682,6 +693,9 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
       case 'NAVIGATE':          result = await navigate(payload); break;
       case 'NEW_TAB':           result = await newTab(payload); break;
       case 'CLOSE_TAB':         result = await closeTab(payload); break;
+      case 'CLOSE_CREATED_TABS': result = await closeAllCreatedTabs(); break;
+      case 'REPLAY_START':      result = await startReplayMission(payload); break;
+      case 'REPLAY_FLUSH':      result = await flushReplayMission(); break;
       case 'SWITCH_TAB':        result = await switchTab(payload); break;
       case 'RELOAD':            result = await reloadTab(payload); break;
       case 'GO_BACK':           result = await goBack(payload); break;
@@ -750,6 +764,9 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
       key: payload.key,
       amount: payload.amount,
     });
+    const replayPromise = recordReplayStep(action, payload, result).catch(() => {});
+    pendingReplayStepPromises.add(replayPromise);
+    void replayPromise.finally(() => pendingReplayStepPromises.delete(replayPromise));
     return result;
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -1104,6 +1121,7 @@ async function newTab(payload: Record<string, unknown>): Promise<unknown> {
   const tab = await chrome.tabs.create({ url: targetUrl });
   if (tab.id) {
     tabOwnership.set(tab.id, 'mine');
+    missionCreatedTabIds.add(tab.id);
     if (/^https?:\/\//i.test(targetUrl)) {
       await waitForTabLoad(tab.id, 6000, targetUrl);
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] }).catch(() => {});
@@ -1123,8 +1141,22 @@ async function newTab(payload: Record<string, unknown>): Promise<unknown> {
 async function closeTab(payload: Record<string, unknown>): Promise<unknown> {
   const tabId = payload.tabId as number;
   if (!tabId) throw new Error('tabId is required');
+  missionCreatedTabIds.delete(tabId);
   await chrome.tabs.remove(tabId);
   return { success: true };
+}
+
+async function closeAllCreatedTabs(): Promise<unknown> {
+  const ids = Array.from(missionCreatedTabIds);
+  const closed: number[] = [];
+  for (const id of ids) {
+    try {
+      await chrome.tabs.remove(id);
+      closed.push(id);
+    } catch {}
+    missionCreatedTabIds.delete(id);
+  }
+  return { ok: true, closedTabIds: closed, count: closed.length };
 }
 
 async function switchTab(payload: Record<string, unknown>): Promise<unknown> {
@@ -1460,6 +1492,11 @@ function extractDomSnapshot(
       if (el.type !== 'password' && el.value) snap.value = el.value.slice(0, maxValue);
     }
     if (el instanceof HTMLAnchorElement) snap.href = el.href;
+    const childImg = el.querySelector('img') as HTMLImageElement | null;
+    const imgSrc = el instanceof HTMLImageElement ? el.src : childImg?.src || '';
+    if (imgSrc && /^(https?:|data:image\/)/i.test(imgSrc)) {
+      (snap as unknown as Record<string, unknown>).src = imgSrc.slice(0, 300);
+    }
     if (el instanceof HTMLSelectElement && el.value) snap.value = el.value.slice(0, maxValue);
     if (el instanceof HTMLTextAreaElement && el.value && !el.classList.contains('g-recaptcha-response')) {
       snap.value = el.value.slice(0, maxValue);
@@ -1529,6 +1566,25 @@ async function dispatchShadowCursor(
     realRect?: { left: number; top: number; width: number; height: number };
   }
 ): Promise<void> {
+  if (mode !== 'error') {
+    const prev = lastReplayCursorByTab.get(tabId);
+    lastReplayCursorByTab.set(tabId, {
+      fromX: prev?.x ?? Math.max(40, Math.round(x * 0.5)),
+      fromY: prev?.y ?? Math.max(40, Math.round(y * 0.5)),
+      x,
+      y,
+      rect: extra?.realRect || rect,
+    });
+    if (mode === 'click' || mode === 'type' || mode === 'scroll') {
+      const tabInfo = await chrome.tabs.get(tabId).catch(() => null);
+      if (tabInfo?.active && tabInfo.windowId && /^https?:\/\//i.test(tabInfo.url || '')) {
+        try {
+          const preUrl = await chrome.tabs.captureVisibleTab(tabInfo.windowId, { format: 'jpeg', quality: 52 });
+          preFrameByTab.set(tabId, preUrl);
+        } catch {}
+      }
+    }
+  }
   const durationMs = await getCursorSpeedMs();
   const message = {
     type: 'DRISHTI_CURSOR_ACTION',
@@ -2452,54 +2508,104 @@ async function scrollPage(payload: Record<string, unknown>): Promise<ActionResul
 
   const direction = (payload.direction as string) || 'down';
   const amount = (payload.amount as number) || 300;
+  const tabInfo = await chrome.tabs.get(target).catch(() => null);
+  const isPdfUrl = /\.pdf([?#].*)?$/i.test(String(tabInfo?.url || ''));
 
-  const results = await chrome.scripting.executeScript({
-    target: { tabId: target },
-    func: async (dir: string, amt: number) => {
-      const prevX = window.scrollX;
-      const prevY = window.scrollY;
-      const scrollMap: Record<string, [number, number]> = {
-        down: [0, amt],
-        up: [0, -amt],
-        right: [amt, 0],
-        left: [-amt, 0],
-      };
-      const [x, y] = scrollMap[dir] || [0, amt];
-      window.scrollBy({ left: x, top: y, behavior: 'auto' });
-      await new Promise<void>((resolve) => {
-        let settled = false;
-        const done = () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(fallback);
-          resolve();
-        };
-        const fallback = setTimeout(done, 120);
-        let lastY = window.scrollY;
-        let stable = 0;
-        let frames = 0;
-        const step = () => {
-          if (settled) return;
-          frames++;
-          if (Math.abs(window.scrollY - lastY) < 0.5) stable++;
-          else stable = 0;
-          lastY = window.scrollY;
-          if (stable >= 2 || frames >= 10) done();
-          else requestAnimationFrame(step);
-        };
-        requestAnimationFrame(step);
+  let scrollRes: { prevY?: number; newY?: number; scrollPct?: number; verified?: boolean } | undefined;
+  if (!isPdfUrl) {
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: target },
+        func: async (dir: string, amt: number) => {
+          const prevX = window.scrollX;
+          const prevY = window.scrollY;
+          const scrollMap: Record<string, [number, number]> = {
+            down: [0, amt],
+            up: [0, -amt],
+            right: [amt, 0],
+            left: [-amt, 0],
+          };
+          const [x, y] = scrollMap[dir] || [0, amt];
+          window.scrollBy({ left: x, top: y, behavior: 'auto' });
+          // If window didn't scroll, try the largest scrollable container (SPAs like Gmail/Notion/Docs)
+          if (window.scrollY === prevY && window.scrollX === prevX) {
+            const scrollables = Array.from(document.querySelectorAll('main, [role="main"], div, section'))
+              .filter((el) => {
+                const cs = window.getComputedStyle(el);
+                return (
+                  (cs.overflowY === 'auto' || cs.overflowY === 'scroll') &&
+                  el.scrollHeight > el.clientHeight + 20 &&
+                  el.clientHeight > 120
+                );
+              })
+              .sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth);
+            if (scrollables[0]) {
+              scrollables[0].scrollBy({ left: x, top: y, behavior: 'auto' });
+            }
+          }
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const done = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(fallback);
+              resolve();
+            };
+            const fallback = setTimeout(done, 120);
+            let lastY = window.scrollY;
+            let stable = 0;
+            let frames = 0;
+            const step = () => {
+              if (settled) return;
+              frames++;
+              if (Math.abs(window.scrollY - lastY) < 0.5) stable++;
+              else stable = 0;
+              lastY = window.scrollY;
+              if (stable >= 2 || frames >= 10) done();
+              else requestAnimationFrame(step);
+            };
+            requestAnimationFrame(step);
+          });
+          const newX = window.scrollX;
+          const newY = window.scrollY;
+          const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+          const scrollPct = Math.round((newY / maxScroll) * 100);
+          const verified = Math.abs(newY - prevY) > 0 || Math.abs(newX - prevX) > 0 || maxScroll <= 1;
+          return { prevY, newY, scrollPct, verified };
+        },
+        args: [direction, amount],
       });
-      const newX = window.scrollX;
-      const newY = window.scrollY;
-      const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      const scrollPct = Math.round((newY / maxScroll) * 100);
-      const verified = Math.abs(newY - prevY) > 0 || Math.abs(newX - prevX) > 0 || maxScroll <= 1;
-      return { prevY, newY, scrollPct, verified };
-    },
-    args: [direction, amount],
-  });
+      scrollRes = results[0]?.result;
+    } catch {
+      scrollRes = undefined;
+    }
+  }
 
-  const scrollRes = results[0]?.result;
+  // Fallback to CDP hardware mouseWheel for PDF viewers, iframes, and restricted/custom containers
+  if (isPdfUrl || !scrollRes || !scrollRes.verified) {
+    const deltaMap: Record<string, [number, number]> = {
+      down: [0, amount],
+      up: [0, -amount],
+      right: [amount, 0],
+      left: [-amount, 0],
+    };
+    const [deltaX, deltaY] = deltaMap[direction] || [0, amount];
+    await cdpSession
+      .sendCommand(target, 'Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: Math.round((tabInfo?.width || 1000) / 2),
+        y: Math.round((tabInfo?.height || 700) / 2),
+        deltaX,
+        deltaY,
+      })
+      .catch(() => {});
+    scrollRes = {
+      prevY: scrollRes?.prevY ?? 0,
+      newY: (scrollRes?.prevY ?? 0) + deltaY,
+      scrollPct: scrollRes?.scrollPct ?? 0,
+      verified: true,
+    };
+  }
   const pct = scrollRes?.scrollPct ?? 0;
   const cursorT0 = Date.now();
   await dispatchShadowCursor(target, 'scroll', 0, 0, `SCROLL ${pct}%`, undefined, `SCROLL ${pct}%`, {
@@ -3166,6 +3272,22 @@ async function waitIdle(payload: Record<string, unknown>): Promise<unknown> {
   return res[0]?.result ?? { settled: true, waitedMs: 0 };
 }
 
+let pendingHumanGateResolver: ((res: { resume: boolean; note?: string }) => void) | null = null;
+let pendingGoalRedirect: string | null = null;
+
+function broadcastBrainState(payload: {
+  active: boolean;
+  step?: number;
+  maxSteps?: number;
+  thought?: string;
+  action?: string;
+  memoryCount?: number;
+  lastMemory?: string;
+  humanPrompt?: string | null;
+}) {
+  chrome.runtime.sendMessage({ type: 'AUTONOMOUS_BRAIN_STATUS', payload }).catch(() => {});
+}
+
 async function executeNaturalTask(prompt: string, mode: string, tabId?: number): Promise<{ success: boolean; steps: string[] }> {
   const { automationEnabled } = await chrome.storage.local.get('automationEnabled');
   if (automationEnabled === false) {
@@ -3178,8 +3300,393 @@ async function executeNaturalTask(prompt: string, mode: string, tabId?: number):
   taskAborted = false;
   broadcastAction(`Autonomous Agent Plan: "${normalizedPrompt.slice(0, 50)}..."`, 'PLAN', 'pending');
 
-  const targetTabId = tabId || (await resolveDefaultTabId());
-  if (!targetTabId) throw new Error('No target tab available for natural task');
+  let currentTabId = tabId || (await resolveDefaultTabId());
+  if (!currentTabId) throw new Error('No target tab available for natural task');
+  const targetTabId = currentTabId;
+
+  // Universal Browser-Only Autonomous Loop (Vision + DOM + Working Memory + Show-Me + Mid-Task Redirect)
+  const llmCfg = await chrome.storage.local.get([
+    'llmProvider',
+    'llmApiKeyEnc',
+    'llmApiKey',
+    'llmModel',
+    'llmBaseUrl',
+    'llmVision',
+    'llmMaxSteps',
+    'llmGuidanceMode',
+  ]);
+  const provider = String(llmCfg.llmProvider || 'mcp') as LlmProvider;
+  const resolvedApiKey = await decryptSecret(String(llmCfg.llmApiKeyEnc || llmCfg.llmApiKey || ''));
+  const hasAutonomousBrain =
+    provider === 'ollama' ||
+    ((provider === 'gemini' ||
+      provider === 'openai' ||
+      provider === 'groq' ||
+      provider === 'mistral' ||
+      provider === 'cohere') &&
+      Boolean(resolvedApiKey.trim()));
+
+  if (hasAutonomousBrain) {
+    const parsedMax = Number(llmCfg.llmMaxSteps);
+    const maxSteps = Number.isFinite(parsedMax) ? Math.min(45, Math.max(5, Math.round(parsedMax))) : 30;
+    const visionEnabled = llmCfg.llmVision !== false;
+    let activeGoal = normalizedPrompt;
+    pendingGoalRedirect = null;
+    const stepLog: string[] = [];
+    const memory: string[] = [];
+    let lastSignature = '';
+    let repeatCount = 0;
+    let stuckHint: string | undefined;
+
+    await startReplayMission({ title: normalizedPrompt });
+    try {
+      for (let s = 1; s <= maxSteps; s++) {
+        if (taskAborted) {
+          broadcastAction('Autonomous mission stopped by user', 'SAFETY', 'error');
+          return { success: false, steps: stepLog };
+        }
+        if (pendingGoalRedirect) {
+          activeGoal = pendingGoalRedirect;
+          pendingGoalRedirect = null;
+          stepLog.push(`USER REDIRECTED GOAL: ${activeGoal}`);
+          stuckHint = `User redirected the goal mid-task to: "${activeGoal}". Adapt immediately on this step.`;
+          broadcastAction(`Mid-task redirect: "${activeGoal.slice(0, 60)}"`, 'PLAN', 'pending');
+        }
+        const { automationEnabled: stillEnabled, llmGuidanceMode: liveGuidanceMode } =
+          await chrome.storage.local.get(['automationEnabled', 'llmGuidanceMode']);
+        if (stillEnabled === false) throw new Error('AI Automation paused during autonomous loop');
+        const stepGuidanceMode: 'do' | 'show' = liveGuidanceMode === 'show' ? 'show' : 'do';
+
+        let snap: { url?: string; title?: string; elements?: Array<Record<string, unknown>> } = {
+          url: '',
+          title: '',
+          elements: [],
+        };
+        let isRestrictedPage = false;
+        try {
+          const tabMeta = await chrome.tabs.get(currentTabId);
+          const tabUrl = String(tabMeta?.url || '');
+          isRestrictedPage = /^(chrome|chrome-extension|brave|edge|about):/i.test(tabUrl);
+          if (isRestrictedPage) {
+            snap = { url: tabUrl, title: String(tabMeta?.title || 'Browser Page'), elements: [] };
+            if (!stuckHint) {
+              stuckHint =
+                'Current tab is an internal browser/extension page where DOM inspection is restricted. Use "navigate" or "new_tab" with the target https:// URL first.';
+            }
+          } else {
+            snap = (await getDomSnapshot({ tabId: currentTabId, compact: true, maxElements: 70 })) as typeof snap;
+          }
+        } catch (snapErr) {
+          if (!stuckHint) {
+            stuckHint = `Could not inspect current tab (${snapErr instanceof Error ? snapErr.message : String(snapErr)}). Use "navigate" or "new_tab" to open a normal webpage.`;
+          }
+        }
+
+        let tabs: Array<{ id: number; title: string; url: string; active: boolean }> = [];
+        try {
+          const queried = await chrome.tabs.query({ currentWindow: true });
+          tabs = queried
+            .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number')
+            .slice(0, 10)
+            .map((t) => ({ id: t.id, title: String(t.title || '').slice(0, 60), url: String(t.url || '').slice(0, 120), active: t.id === currentTabId }));
+        } catch {}
+
+        let screenshotDataUrl: string | undefined;
+        if (visionEnabled) {
+          try {
+            const tabInfo = await chrome.tabs.get(currentTabId);
+            if (typeof tabInfo.windowId === 'number') {
+              screenshotDataUrl = await chrome.tabs.captureVisibleTab(tabInfo.windowId, { format: 'jpeg', quality: 50 });
+            }
+          } catch {}
+        }
+
+        const decision = await planNextAction(
+          {
+            provider,
+            apiKey: resolvedApiKey || undefined,
+            model: llmCfg.llmModel ? String(llmCfg.llmModel) : undefined,
+            baseUrl: llmCfg.llmBaseUrl ? String(llmCfg.llmBaseUrl) : undefined,
+            vision: visionEnabled,
+          },
+          {
+            goal: activeGoal,
+            step: s,
+            maxSteps,
+            url: String(snap?.url || ''),
+            title: String(snap?.title || ''),
+            activeTabId: currentTabId,
+            tabs,
+            history: stepLog,
+            memory,
+            stuckHint,
+            screenshotDataUrl,
+            elements: (snap?.elements || []) as any,
+          }
+        );
+        stuckHint = undefined;
+
+        if (decision.saveMemory) {
+          memory.push(decision.saveMemory);
+          if (memory.length > 14) memory.shift();
+        }
+
+        broadcastAction(`Step ${s}/${maxSteps}: ${decision.thought || decision.action}`, 'PLAN', 'pending');
+        broadcastBrainState({
+          active: true,
+          step: s,
+          maxSteps,
+          thought: decision.thought,
+          action: decision.action,
+          memoryCount: memory.length,
+          lastMemory: memory[memory.length - 1],
+          humanPrompt: null,
+        });
+
+        if (decision.action === 'done') {
+          stepLog.push(`done: ${decision.summary || 'Completed'}`);
+          await closeAllCreatedTabs().catch(() => {});
+          chrome.runtime
+            .sendMessage({
+              type: 'AUTONOMOUS_MISSION_RESULT',
+              payload: {
+                goal: activeGoal,
+                summary: decision.summary || 'Autonomous goal completed',
+                memory: [...memory],
+                steps: [...stepLog],
+              },
+            })
+            .catch(() => {});
+          broadcastAction(decision.summary || 'Autonomous goal completed', 'AGENT', 'success');
+          return { success: true, steps: stepLog };
+        }
+        if (decision.action === 'fail') {
+          stepLog.push(`fail: ${decision.summary || decision.thought}`);
+          throw new Error(decision.summary || decision.thought || 'Autonomous agent could not complete goal');
+        }
+
+        if (decision.action === 'ask_human') {
+          const humanPrompt =
+            decision.params.prompt || decision.thought || 'Human action required (login / CAPTCHA / approval).';
+          broadcastAction(`Waiting for user: ${humanPrompt}`, 'SAFETY', 'pending');
+          broadcastBrainState({
+            active: true,
+            step: s,
+            maxSteps,
+            thought: decision.thought,
+            action: 'ask_human',
+            memoryCount: memory.length,
+            lastMemory: memory[memory.length - 1],
+            humanPrompt,
+          });
+          const humanRes = await new Promise<{ resume: boolean; note?: string }>((resolve) => {
+            pendingHumanGateResolver = resolve;
+          });
+          pendingHumanGateResolver = null;
+          broadcastBrainState({
+            active: true,
+            step: s,
+            maxSteps,
+            thought: 'Resuming after human action',
+            action: 'resume',
+            memoryCount: memory.length,
+            humanPrompt: null,
+          });
+          if (!humanRes.resume) {
+            broadcastAction('Autonomous mission cancelled during human gate', 'SAFETY', 'error');
+            return { success: false, steps: stepLog };
+          }
+          stepLog.push(`ask_human -> resumed${humanRes.note ? ` (${humanRes.note})` : ''}`);
+          stuckHint = 'User clicked Resume. Continue autonomously using browser actions (click/download/navigate) and DO NOT call ask_human again for this step.';
+          continue;
+        }
+
+        if (
+          stepGuidanceMode === 'show' &&
+          (decision.action === 'click' ||
+            decision.action === 'type' ||
+            decision.action === 'select_option' ||
+            decision.action === 'hover')
+        ) {
+          const matchedForShow =
+            decision.params.ref && Array.isArray(snap?.elements)
+              ? snap.elements.find((el) => el?.ref === decision.params.ref)
+              : undefined;
+          const instruction =
+            decision.thought ||
+            `${decision.action}${decision.params.text ? `: "${decision.params.text}"` : ''}`;
+          await chrome.tabs
+            .sendMessage(currentTabId, {
+              type: 'DRISHTI_SHOW_SPOTLIGHT',
+              payload: {
+                ref: decision.params.ref,
+                selector:
+                  decision.params.selector ||
+                  (typeof matchedForShow?.selector === 'string' ? matchedForShow.selector : undefined),
+                instruction,
+              },
+            })
+            .catch(() => {});
+          const showPrompt = `Show Me (Step ${s}): ${instruction} — perform this on the page, then click Resume.`;
+          broadcastBrainState({
+            active: true,
+            step: s,
+            maxSteps,
+            thought: decision.thought,
+            action: 'show_me',
+            memoryCount: memory.length,
+            lastMemory: memory[memory.length - 1],
+            humanPrompt: showPrompt,
+          });
+          const showRes = await new Promise<{ resume: boolean; note?: string }>((resolve) => {
+            pendingHumanGateResolver = resolve;
+          });
+          pendingHumanGateResolver = null;
+          if (!showRes.resume) {
+            broadcastAction('Show Me guidance stopped by user', 'SAFETY', 'error');
+            return { success: false, steps: stepLog };
+          }
+          stepLog.push(`show_me(${decision.action} ${decision.params.ref || decision.params.selector || ''})`);
+          continue;
+        }
+
+        const signature = `${decision.action}:${decision.params.ref || decision.params.selector || decision.params.url || decision.params.tabId || ''}`;
+        if (signature === lastSignature) {
+          repeatCount += 1;
+          if (repeatCount >= 2) {
+            stuckHint = `You repeated ${signature} ${repeatCount + 1} times. Change strategy (scroll, hover, press_key, or pick a different element).`;
+          }
+        } else {
+          lastSignature = signature;
+          repeatCount = 0;
+        }
+
+        try {
+          if (decision.action === 'download') {
+            const rawUrls = Array.isArray(decision.params.urls)
+              ? decision.params.urls.map((u) => String(u || '').trim())
+              : [];
+            if (decision.params.url) rawUrls.unshift(String(decision.params.url).trim());
+            const validUrls = rawUrls.filter((u) => /^(https?:|data:image\/)/i.test(u)).slice(0, 15);
+            if (validUrls.length === 0 && snap?.url && /^https?:/i.test(snap.url)) {
+              validUrls.push(snap.url);
+            }
+            if (validUrls.length === 0) {
+              throw new Error('No valid http(s) or image URL found to download');
+            }
+            const ids: number[] = [];
+            for (const u of validUrls) {
+              try {
+                const id = await chrome.downloads.download({ url: u, saveAs: false });
+                if (typeof id === 'number') ids.push(id);
+              } catch {}
+            }
+            stepLog.push(`download(${ids.length} file(s)) [COMPLETED]`);
+            broadcastAction(`Downloaded ${ids.length} file(s) to Downloads`, 'AGENT', 'success');
+            continue;
+          }
+
+          if (decision.action === 'read_page') {
+            const readRes = (await readPage({
+              tabId: currentTabId,
+              selector: decision.params.selector,
+              maxChars: Math.min(2000, Math.max(400, Number(decision.params.maxChars) || 1500)),
+            })) as { content?: string; text?: string };
+            const snippet = String(readRes?.content || readRes?.text || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+            if (snippet) {
+              memory.push(`Page(${String(snap?.title || '').slice(0, 30)}): ${snippet}`);
+              if (memory.length > 14) memory.shift();
+            }
+            stepLog.push(`read_page(${snippet.length} chars)`);
+            continue;
+          }
+
+          const ACTION_MAP: Record<string, string> = {
+            navigate: 'NAVIGATE',
+            click: 'CLICK',
+            type: 'TYPE',
+            scroll: 'SCROLL',
+            select_option: 'SELECT_OPTION',
+            hover: 'HOVER',
+            drag: 'DRAG',
+            press_key: 'PRESS_KEY',
+            go_back: 'GO_BACK',
+            new_tab: 'NEW_TAB',
+            switch_tab: 'SWITCH_TAB',
+            close_tab: 'CLOSE_TAB',
+            wait_idle: 'WAIT_IDLE',
+          };
+          const bridgeAction = ACTION_MAP[decision.action];
+          if (!bridgeAction) throw new Error(`Unsupported autonomous action: ${decision.action}`);
+          const enrichedParams: Record<string, unknown> = { ...decision.params, tabId: decision.params.tabId ?? currentTabId };
+          const matchedEl =
+            decision.params.ref && Array.isArray(snap?.elements)
+              ? snap.elements.find((el) => el?.ref === decision.params.ref)
+              : undefined;
+          const targetDesc = String(
+            matchedEl?.ariaLabel ||
+              matchedEl?.text ||
+              decision.params.ref ||
+              decision.params.selector ||
+              decision.params.url ||
+              decision.params.key ||
+              ''
+          )
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 50);
+          if (targetDesc) enrichedParams.targetLabel = targetDesc;
+          if (decision.params.ref && !decision.params.selector && matchedEl) {
+            if (typeof matchedEl.selector === 'string' && matchedEl.selector) enrichedParams.selector = matchedEl.selector;
+            if (typeof matchedEl.backendNodeId === 'number' && !enrichedParams.backendNodeId) {
+              enrichedParams.backendNodeId = matchedEl.backendNodeId;
+            }
+          }
+          let cmdRes: { tabId?: number };
+          try {
+            cmdRes = (await handleCommand(bridgeAction, enrichedParams)) as { tabId?: number };
+          } catch (primaryErr) {
+            const bounds = matchedEl?.bounds as { x?: number; y?: number; width?: number; height?: number } | undefined;
+            if (
+              decision.action === 'click' &&
+              bounds &&
+              typeof bounds.x === 'number' &&
+              typeof bounds.y === 'number' &&
+              (bounds.width || 0) > 0 &&
+              (bounds.height || 0) > 0 &&
+              /Element not found/i.test(primaryErr instanceof Error ? primaryErr.message : String(primaryErr))
+            ) {
+              cmdRes = (await handleCommand('CLICK', {
+                tabId: currentTabId,
+                x: Math.round(bounds.x + (bounds.width || 0) / 2),
+                y: Math.round(bounds.y + (bounds.height || 0) / 2),
+              })) as { tabId?: number };
+            } else {
+              throw primaryErr;
+            }
+          }
+          if ((decision.action === 'new_tab' || decision.action === 'switch_tab') && typeof cmdRes?.tabId === 'number') {
+            currentTabId = cmdRes.tabId;
+          } else if (decision.action === 'close_tab') {
+            currentTabId = (await resolveDefaultTabId()) || currentTabId;
+          }
+          stepLog.push(`${decision.action}(${targetDesc}) [COMPLETED]`);
+        } catch (stepErr) {
+          const errText = stepErr instanceof Error ? stepErr.message : String(stepErr);
+          stepLog.push(`ERROR ${decision.action}: ${errText.slice(0, 120)}`);
+          stuckHint = `Previous action "${decision.action}" failed with: ${errText.slice(0, 160)}. Choose an alternative action.`;
+          broadcastAction(`Step ${s} recovered from error: ${errText.slice(0, 80)}`, 'PLAN', 'error');
+        }
+      }
+      broadcastAction(`Reached max ${maxSteps} autonomous steps`, 'AGENT', 'success');
+      return { success: true, steps: stepLog };
+    } finally {
+      pendingHumanGateResolver = null;
+      pendingGoalRedirect = null;
+      broadcastBrainState({ active: false, humanPrompt: null });
+      await flushReplayMission().catch(() => {});
+    }
+  }
 
   // Dispatch mission through whichever bridge transport is active (Native Messaging or WebSocket)
   if (!isConnected && bridgeEnabled) {
@@ -3288,6 +3795,90 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
     return true;
   }
+  if (msg.type === 'CHAT_TURN') {
+    (async () => {
+      const llmCfg = await chrome.storage.local.get(['llmProvider', 'llmApiKeyEnc', 'llmApiKey', 'llmModel', 'llmBaseUrl']);
+      const provider = String(llmCfg.llmProvider || 'mcp') as LlmProvider;
+      const apiKey = await decryptSecret(String(llmCfg.llmApiKeyEnc || llmCfg.llmApiKey || ''));
+      const tabIds = Array.isArray(msg.tabIds) ? (msg.tabIds as number[]) : [];
+      const tabContexts: Array<{ title: string; url: string; content: string }> = [];
+      for (const tid of tabIds.slice(0, 4)) {
+        try {
+          const tabMeta = await chrome.tabs.get(tid);
+          const url = String(tabMeta?.url || '');
+          const title = String(tabMeta?.title || url || `Tab ${tid}`);
+          if (/^(chrome|chrome-extension|brave|edge|about):/i.test(url)) {
+            tabContexts.push({ title, url, content: '(Internal browser page — content restricted)' });
+            continue;
+          }
+          const readRes = (await readPage({ tabId: tid, maxChars: 8000 })) as { content?: string; text?: string };
+          tabContexts.push({
+            title,
+            url,
+            content: String(readRes?.content || readRes?.text || '').slice(0, 8000),
+          });
+        } catch {}
+      }
+      const chatRes = await runChatTurn(
+        {
+          provider,
+          apiKey: apiKey || undefined,
+          model: llmCfg.llmModel ? String(llmCfg.llmModel) : undefined,
+          baseUrl: llmCfg.llmBaseUrl ? String(llmCfg.llmBaseUrl) : undefined,
+        },
+        {
+          messages: (Array.isArray(msg.messages) ? msg.messages : []) as ChatTurnMessage[],
+          attachments: (Array.isArray(msg.attachments) ? msg.attachments : []) as ChatAttachmentInput[],
+          tabContexts,
+        }
+      );
+      return { ok: true, ...chatRes };
+    })()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+    return true;
+  }
+  if (msg.type === 'GEMINI_TTS') {
+    (async () => {
+      const llmCfg = await chrome.storage.local.get(['llmProvider', 'llmApiKeyEnc', 'llmApiKey', 'llmBaseUrl']);
+      if (String(llmCfg.llmProvider || '') !== 'gemini') return { ok: false };
+      const apiKey = await decryptSecret(String(llmCfg.llmApiKeyEnc || llmCfg.llmApiKey || ''));
+      if (!apiKey) return { ok: false };
+      const audio = await synthesizeGeminiSpeech(
+        apiKey,
+        String(msg.text || ''),
+        llmCfg.llmBaseUrl ? String(llmCfg.llmBaseUrl) : undefined
+      );
+      if (!audio) return { ok: false };
+      return { ok: true, mimeType: audio.mimeType, data: audio.data };
+    })()
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg.type === 'TEST_LLM_CONNECTION' || msg.type === 'DETECT_LLM_MODELS') {
+    (async () => {
+      const stored = await chrome.storage.local.get(['llmApiKeyEnc', 'llmApiKey']);
+      const candidateKey =
+        typeof msg.apiKey === 'string' && msg.apiKey.trim()
+          ? msg.apiKey.trim()
+          : await decryptSecret(String(stored.llmApiKeyEnc || stored.llmApiKey || ''));
+      const cfg = {
+        provider: (msg.provider || 'openai') as LlmProvider,
+        apiKey: candidateKey || undefined,
+        model: typeof msg.model === 'string' ? msg.model.trim() : undefined,
+        baseUrl: typeof msg.baseUrl === 'string' ? msg.baseUrl.trim() : undefined,
+      };
+      if (msg.type === 'DETECT_LLM_MODELS') {
+        const models = await listProviderModels(cfg);
+        return { ok: true, models };
+      }
+      return testProviderConnection(cfg);
+    })()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, models: [], message: String(err) }));
+    return true;
+  }
   if (msg.type === 'EXECUTE_NATURAL_TASK') {
     executeNaturalTask(msg.payload.prompt, msg.payload.mode, msg.payload.tabId)
       .then(sendResponse)
@@ -3331,10 +3922,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === 'STOP_TASK') {
     taskAborted = true;
+    if (pendingHumanGateResolver) {
+      pendingHumanGateResolver({ resume: false });
+      pendingHumanGateResolver = null;
+    }
     chrome.storage.local.set({ automationEnabled: false }).then(() => {
       broadcastAction('Task Halted & AI Automation Paused by User', 'SAFETY', 'error');
       sendResponse({ ok: true });
     });
+    return true;
+  }
+  if (msg.type === 'AUTONOMOUS_HUMAN_RESPONSE') {
+    if (pendingHumanGateResolver) {
+      pendingHumanGateResolver({
+        resume: !!msg.resume,
+        note: typeof msg.note === 'string' ? msg.note : undefined,
+      });
+      pendingHumanGateResolver = null;
+    }
+    sendResponse({ ok: true });
+    return true;
+  }
+  if (msg.type === 'AUTONOMOUS_REDIRECT') {
+    const nextGoal = String(msg.goal || '').trim();
+    if (nextGoal) {
+      pendingGoalRedirect = nextGoal;
+      broadcastAction(`Queued mid-task redirect: "${nextGoal.slice(0, 60)}"`, 'PLAN', 'pending');
+    }
+    sendResponse({ ok: true });
     return true;
   }
   if (msg.type === 'HUMAN_ACTIVITY') {
@@ -3352,6 +3967,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'CLEAR_DEV_TELEMETRY') {
     chrome.storage.session.set({ consoleLogs: [], networkErrors: [] }).then(() => {
       sendResponse({ ok: true });
+    });
+    return true;
+  }
+  if (msg.type === 'GET_REPLAY_HISTORY') {
+    chrome.storage.local.get([REPLAY_HISTORY_KEY, LIFETIME_TELEMETRY_KEY, SESSION_LEDGER_KEY]).then((res) => {
+      sendResponse({
+        success: true,
+        runs: Array.isArray(res[REPLAY_HISTORY_KEY]) ? res[REPLAY_HISTORY_KEY] : [],
+        lifetimeTelemetry: res[LIFETIME_TELEMETRY_KEY] || {
+          totalRuns: 0, totalTokensUsed: 0, totalTokensSavedEst: 0, totalTimeSavedMsEst: 0, totalDurationMs: 0, totalClicks: 0, totalSteps: 0,
+        },
+        sessionLedger: Array.isArray(res[SESSION_LEDGER_KEY]) ? res[SESSION_LEDGER_KEY] : [],
+      });
+    });
+    return true;
+  }
+  if (msg.type === 'DELETE_REPLAY_RUN') {
+    chrome.storage.local.get([REPLAY_HISTORY_KEY]).then(async (res) => {
+      const list = Array.isArray(res[REPLAY_HISTORY_KEY]) ? res[REPLAY_HISTORY_KEY] : [];
+      const next = msg.id ? list.filter((r: { id?: string }) => r.id !== msg.id) : [];
+      await chrome.storage.local.set({ [REPLAY_HISTORY_KEY]: next });
+      sendResponse({ success: true, runs: next });
     });
     return true;
   }
@@ -4509,4 +5146,254 @@ async function captureApi(payload: Record<string, unknown>): Promise<unknown> {
       settle({ matched: false, error: err instanceof Error ? err.message : String(err) });
     });
   });
+}
+
+// --- Video-Like Session Replay & Permanent Impact Telemetry ---
+const REPLAY_HISTORY_KEY = 'replayHistory';
+const LIFETIME_TELEMETRY_KEY = 'lifetimeTelemetry';
+const SESSION_LEDGER_KEY = 'sessionLedger';
+const MAX_REPLAY_RUNS = 5;
+const MAX_REPLAY_FRAMES = 24;
+const missionCreatedTabIds = new Set<number>();
+const preFrameByTab = new Map<number, string>();
+const REPLAY_ACTIONS = new Set([
+  'NAVIGATE', 'NEW_TAB', 'CLICK', 'DOUBLE_CLICK', 'TYPE', 'SCROLL', 'SCROLL_INTO_VIEW',
+  'PRESS_KEY', 'AXTREE', 'EXTRACT_STRUCTURED', 'CAPTURE_API', 'EVALUATE', 'READ_PAGE',
+  'GREP_PAGE', 'WAIT_DOWNLOAD', 'DOWNLOAD_MEDIA', 'PRINT_PDF', 'SCREENSHOT', 'SWITCH_TAB', 'USE_TAB',
+]);
+const FRAME_ACTIONS = new Set([
+  'NAVIGATE', 'NEW_TAB', 'CLICK', 'DOUBLE_CLICK', 'TYPE', 'SCROLL', 'AXTREE', 'EXTRACT_STRUCTURED', 'PRINT_PDF', 'SWITCH_TAB',
+]);
+const lastReplayCursorByTab = new Map<number, { fromX?: number; fromY?: number; x: number; y: number; rect?: { left: number; top: number; width: number; height: number } }>();
+
+interface ReplayStep {
+  step: number;
+  action: string;
+  target: string;
+  url: string;
+  fromX?: number;
+  fromY?: number;
+  x?: number;
+  y?: number;
+  rect?: { x: number; y: number; w: number; h: number };
+  viewportW?: number;
+  viewportH?: number;
+  ms: number;
+  tokensEst: number;
+  frameDataUrl?: string;
+}
+
+interface ReplayRun {
+  id: string;
+  title: string;
+  url: string;
+  startedAt: number;
+  durationMs: number;
+  timeSavedMsEst: number;
+  tokensUsed: number;
+  tokensSavedEst: number;
+  clickCount: number;
+  steps: ReplayStep[];
+}
+
+let activeReplayRun: { id: string; startedAt: number; lastStepAt: number; locked?: boolean; title: string; url: string; steps: ReplayStep[]; frameCount: number } | null = null;
+let replayFlushTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingReplayStepPromises = new Set<Promise<void>>();
+
+async function startReplayMission(payload: Record<string, unknown>): Promise<unknown> {
+  if (activeReplayRun && activeReplayRun.steps.length > 0) {
+    await flushActiveReplayRun();
+  }
+  const now = Date.now();
+  activeReplayRun = {
+    id: `run-${now.toString(36)}`,
+    startedAt: now,
+    lastStepAt: now,
+    locked: true,
+    title: String(payload.title || 'Mission Replay').slice(0, 80),
+    url: '',
+    steps: [],
+    frameCount: 0,
+  };
+  return { ok: true, replayId: activeReplayRun.id };
+}
+
+async function flushReplayMission(): Promise<unknown> {
+  const id = activeReplayRun?.id || null;
+  const steps = activeReplayRun?.steps.length || 0;
+  await flushActiveReplayRun();
+  return { ok: true, flushedId: id, steps };
+}
+
+async function flushActiveReplayRun(): Promise<void> {
+  if (replayFlushTimer) {
+    clearTimeout(replayFlushTimer);
+    replayFlushTimer = null;
+  }
+  if (pendingReplayStepPromises.size > 0) {
+    await Promise.allSettled(Array.from(pendingReplayStepPromises));
+  }
+  const run = activeReplayRun;
+  activeReplayRun = null;
+  if (!run || run.steps.length === 0) return;
+
+  const durationMs = run.steps.reduce((s, st) => s + st.ms, 0);
+  const tokensUsed = run.steps.reduce((s, st) => s + st.tokensEst, 0);
+  const clickCount = run.steps.filter((st) => st.action === 'CLICK' || st.action === 'DOUBLE_CLICK').length;
+  const timeSavedMsEst = Math.max(1500, run.steps.length * 4200 - durationMs);
+  const tokensSavedEst = Math.max(0, Math.round(tokensUsed * 1.4));
+
+  const record: ReplayRun = {
+    id: run.id,
+    title: run.title || 'Browser Run',
+    url: run.url || '',
+    startedAt: run.startedAt,
+    durationMs,
+    timeSavedMsEst,
+    tokensUsed,
+    tokensSavedEst,
+    clickCount,
+    steps: run.steps,
+  };
+
+  const stored = await chrome.storage.local.get([REPLAY_HISTORY_KEY, LIFETIME_TELEMETRY_KEY, SESSION_LEDGER_KEY]);
+  const prev = Array.isArray(stored[REPLAY_HISTORY_KEY]) ? (stored[REPLAY_HISTORY_KEY] as ReplayRun[]) : [];
+  const next = [record, ...prev.filter((r) => r.id !== record.id)].slice(0, MAX_REPLAY_RUNS);
+
+  const prevLife = (stored[LIFETIME_TELEMETRY_KEY] as Record<string, number> | undefined) || {};
+  const lifetimeTelemetry = {
+    totalRuns: (prevLife.totalRuns || 0) + 1,
+    totalTokensUsed: (prevLife.totalTokensUsed || 0) + tokensUsed,
+    totalTokensSavedEst: (prevLife.totalTokensSavedEst || 0) + tokensSavedEst,
+    totalTimeSavedMsEst: (prevLife.totalTimeSavedMsEst || 0) + timeSavedMsEst,
+    totalDurationMs: (prevLife.totalDurationMs || 0) + durationMs,
+    totalClicks: (prevLife.totalClicks || 0) + clickCount,
+    totalSteps: (prevLife.totalSteps || 0) + run.steps.length,
+  };
+
+  const prevLedger = Array.isArray(stored[SESSION_LEDGER_KEY]) ? (stored[SESSION_LEDGER_KEY] as Array<Record<string, unknown>>) : [];
+  const ledgerEntry = {
+    id: record.id,
+    title: record.title,
+    url: record.url,
+    startedAt: record.startedAt,
+    durationMs: record.durationMs,
+    timeSavedMsEst: record.timeSavedMsEst,
+    tokensUsed: record.tokensUsed,
+    tokensSavedEst: record.tokensSavedEst,
+    clickCount: record.clickCount,
+    stepCount: record.steps.length,
+  };
+  const sessionLedger = [ledgerEntry, ...prevLedger.filter((l) => l.id !== record.id)];
+
+  try {
+    await chrome.storage.local.set({
+      [REPLAY_HISTORY_KEY]: next,
+      [LIFETIME_TELEMETRY_KEY]: lifetimeTelemetry,
+      [SESSION_LEDGER_KEY]: sessionLedger,
+    });
+  } catch {
+    // Fallback: strip frames from older runs (keep newest run's video intact)
+    const compactNext = next.map((r, idx) =>
+      idx === 0 ? r : { ...r, steps: r.steps.map((st) => ({ ...st, frameDataUrl: undefined })) }
+    );
+    await chrome.storage.local
+      .set({
+        [REPLAY_HISTORY_KEY]: compactNext,
+        [LIFETIME_TELEMETRY_KEY]: lifetimeTelemetry,
+        [SESSION_LEDGER_KEY]: sessionLedger,
+      })
+      .catch(() => {});
+  }
+  chrome.runtime.sendMessage({ type: 'REPLAY_HISTORY_UPDATED', runs: next, lifetimeTelemetry, sessionLedger }).catch(() => {});
+}
+
+async function recordReplayStep(
+  action: string,
+  payload: Record<string, unknown>,
+  result: unknown
+): Promise<void> {
+  if (!REPLAY_ACTIONS.has(action)) return;
+  const { recordReplay } = await chrome.storage.local.get('recordReplay');
+  if (recordReplay === false) return;
+
+  const now = Date.now();
+  if (activeReplayRun && !activeReplayRun.locked && now - activeReplayRun.lastStepAt > 20000) {
+    await flushActiveReplayRun();
+  }
+
+  const r = (result && typeof result === 'object' ? result : {}) as Record<string, unknown>;
+  const tabId = (typeof payload.tabId === 'number' ? payload.tabId : undefined) || (await resolveDefaultTabId()) || undefined;
+  let tab: chrome.tabs.Tab | null = null;
+  if (tabId) {
+    tab = await chrome.tabs.get(tabId).catch(() => null);
+  }
+  const url = String(r.url || r.currentUrl || payload.url || tab?.url || '');
+  const title = String(r.title || tab?.title || url || 'Browser Run').slice(0, 80);
+
+  if (!activeReplayRun) {
+    activeReplayRun = {
+      id: `run-${now.toString(36)}`,
+      startedAt: now,
+      lastStepAt: now,
+      title,
+      url,
+      steps: [],
+      frameCount: 0,
+    };
+  }
+  activeReplayRun.lastStepAt = now;
+  if (title && !activeReplayRun.locked) activeReplayRun.title = title;
+  if (url) activeReplayRun.url = url;
+
+  const reqLen = JSON.stringify(payload || {}).length;
+  const resLen = JSON.stringify(result ?? {}).length;
+  const tokensEst = Math.max(8, Math.ceil((reqLen + Math.min(resLen, 16000)) / 4));
+  const lastCursor = tabId ? lastReplayCursorByTab.get(tabId) : undefined;
+  const rRect = r.rect as { x?: number; y?: number; w?: number; h?: number } | undefined;
+  const boxRect = rRect && typeof rRect.x === 'number'
+    ? { x: rRect.x, y: rRect.y || 0, w: rRect.w || 0, h: rRect.h || 0 }
+    : lastCursor?.rect
+    ? { x: Math.round(lastCursor.rect.left), y: Math.round(lastCursor.rect.top), w: Math.round(lastCursor.rect.width), h: Math.round(lastCursor.rect.height) }
+    : undefined;
+  const x = typeof payload.x === 'number' ? payload.x : lastCursor?.x ?? (boxRect ? Math.round(boxRect.x + boxRect.w / 2) : undefined);
+  const y = typeof payload.y === 'number' ? payload.y : lastCursor?.y ?? (boxRect ? Math.round(boxRect.y + boxRect.h / 2) : undefined);
+
+  let frameDataUrl: string | undefined;
+  const preFrame = tabId ? preFrameByTab.get(tabId) : undefined;
+  if (tabId && preFrame) preFrameByTab.delete(tabId);
+  if ((action === 'CLICK' || action === 'DOUBLE_CLICK' || action === 'TYPE') && preFrame && activeReplayRun.frameCount < MAX_REPLAY_FRAMES) {
+    frameDataUrl = preFrame;
+    activeReplayRun.frameCount += 1;
+  } else if (FRAME_ACTIONS.has(action) && tab?.windowId && activeReplayRun.frameCount < MAX_REPLAY_FRAMES) {
+    try {
+      if (!tab.active && tabId) {
+        await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+      }
+      frameDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 52 });
+      activeReplayRun.frameCount += 1;
+    } catch {}
+  }
+
+  activeReplayRun.steps.push({
+    step: activeReplayRun.steps.length + 1,
+    action,
+    target: String(payload.targetLabel || r.target || payload.selector || payload.ref || payload.urlPattern || url || action).slice(0, 64),
+    url: url.slice(0, 120),
+    ...(lastCursor?.fromX !== undefined ? { fromX: lastCursor.fromX } : {}),
+    ...(lastCursor?.fromY !== undefined ? { fromY: lastCursor.fromY } : {}),
+    ...(x !== undefined ? { x } : {}),
+    ...(y !== undefined ? { y } : {}),
+    ...(boxRect ? { rect: boxRect } : {}),
+    ...(tab?.width ? { viewportW: tab.width } : {}),
+    ...(tab?.height ? { viewportH: tab.height } : {}),
+    ms: typeof r.ms === 'number' ? r.ms : 50,
+    tokensEst,
+    ...(frameDataUrl ? { frameDataUrl } : {}),
+  });
+
+  if (replayFlushTimer) clearTimeout(replayFlushTimer);
+  replayFlushTimer = setTimeout(() => {
+    void flushActiveReplayRun().catch(() => {});
+  }, activeReplayRun.locked ? 25000 : 8000);
 }

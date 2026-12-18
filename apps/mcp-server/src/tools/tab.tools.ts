@@ -77,6 +77,16 @@ export const TAB_TOOLS = [
     },
   },
   {
+    name: 'browser_close_created_tabs',
+    description:
+      'Close all temporary tabs opened by new_tab during the current mission. Call this ONLY once at the very end when the entire task is finalized.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {},
+      required: [],
+    },
+  },
+  {
     name: 'browser_group_tabs',
     description: 'Groups the specified tabs together (Chrome tab groups). Optionally assigns a label to the group.',
     inputSchema: {
@@ -130,6 +140,11 @@ export async function handleTabTool(name: string, args: unknown, bridge: BridgeC
     case 'browser_close_tab': {
       const params = CloseTabSchema.parse(args ?? {});
       const result = await bridge.sendCommand('CLOSE_TAB', params);
+      return ok(result);
+    }
+
+    case 'browser_close_created_tabs': {
+      const result = await bridge.sendCommand('CLOSE_CREATED_TABS', {});
       return ok(result);
     }
 

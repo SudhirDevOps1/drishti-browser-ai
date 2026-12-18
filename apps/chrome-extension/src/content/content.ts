@@ -1,6 +1,10 @@
 // Content script for Drishti Browser AI
 // Injected into web pages to capture console/network telemetry, human activity, and DOM discovery
 
+(() => {
+  if ((window as unknown as { __drishtiContentInit?: boolean }).__drishtiContentInit) return;
+  (window as unknown as { __drishtiContentInit?: boolean }).__drishtiContentInit = true;
+
 interface ConsoleEntry {
   level: string;
   message: string;
@@ -809,5 +813,38 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     });
     return true;
   }
+  if (message.type === 'DRISHTI_SHOW_SPOTLIGHT') {
+    const { ref, selector, instruction } = (message.payload || {}) as {
+      ref?: string;
+      selector?: string;
+      instruction?: string;
+    };
+    let targetEl: Element | null = null;
+    if (ref) {
+      targetEl = document.querySelector(`[data-drishti-ref="${CSS.escape(String(ref))}"]`);
+    }
+    if (!targetEl && selector) {
+      try {
+        targetEl = document.querySelector(String(selector));
+      } catch {}
+    }
+    if (!targetEl) {
+      sendResponse({ ok: false, found: false });
+      return true;
+    }
+    try {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    } catch {}
+    const r = targetEl.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const rect = { left: r.left, top: r.top, width: r.width, height: r.height };
+    animateBezierCursor('move', cx, cy, 420, 'SHOW ME', rect, instruction || 'Click or interact here').then(() => {
+      triggerClickRipple(cx, cy);
+      sendResponse({ ok: true, found: true, rect });
+    });
+    return true;
+  }
   return false;
 });
+})();
