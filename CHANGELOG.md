@@ -5,6 +5,8 @@
 
 ### 🚀 Features & Capabilities
 
+* **perf-reliability:** add compact AXTree (`depth: 12`, persistent `Accessibility.enable`), post-action `expect` validator, `saveTo` disk offloading, planner context compaction, and fix 5 live E2E bugs (`REPLAY_START`/`REPLAY_FLUSH`/`CLOSE_CREATED_TABS` bridge allowlist, flat batch params, `read` content forwarding, `close_tab` CLI, `waitIdle` guard)
+* **ui-brand-controls:** add Website, MIT License, Releases, live cached GitHub Stars, and dedicated `About & License` Options tab; upgrade Live Test Lab (`Run Full Suite`, `Full-Page` toggle, custom mission goal); fix Popup & Sidepanel `AI: PAUSED` and `Bridge OFF` controls
 * **chat-streaming-history:** add real-time SSE token-by-token streaming across Gemini/OpenAI/Groq/Mistral/Cohere/Ollama, multi-thread saved Chat History (`+ New` / `History`), `fullPage: true` CDP screenshots (`captureBeyondViewport`), and `@drishti-browser-ai/*` workspace script filters
 * **chat-workspace:** add ChatGPT-grade Chat & Task workspace with 3-way `Auto | Chat | Task` lock, Drag-and-Drop files, Attach Open Tabs, `file://` & PDF Vision/Native PDF fallback, `Summarize Tab`, syntax-highlighted `MarkdownCodeView` (Copy / Download / HTML Preview), and `.md` chat export
 * **voice-tts:** add Gemini Native TTS (`synthesizeGeminiSpeech`) with `Google हिन्दी` / `chrome.tts` fallback, `speechRate` control, and hands-free Auto-Run voice loop

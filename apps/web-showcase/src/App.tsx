@@ -118,10 +118,10 @@ const FEATURES = [
   {
     icon: Eye,
     title: 'CDP Accessibility Tree (AXTree)',
-    badge: '~60% Fewer Tokens',
+    badge: 'Depth 12 · Compact',
     color: 'cyan',
-    desc: 'Native Accessibility.getFullAXTree (@axN + backendNodeId) across Shadow DOM & SPAs with DOM.getBoxModel precision clicks.',
-    highlight: 'Shadow DOM Immune',
+    desc: 'Native Accessibility.getFullAXTree (depth: 12, compact single-line @axN, persistent enable), expect post-action validator, and saveTo disk offloading.',
+    highlight: 'Shadow DOM + ~45% Fewer Tokens',
   },
   {
     icon: Wifi,

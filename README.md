@@ -72,7 +72,8 @@ Unlike headless browser scrapers that lose your logged-in sessions or operate in
 | **Chat & Task Workspace (`Auto \| Chat \| Task`)** | Implemented | 3-way mode lock (`Auto` intent detection, `Chat` lock, `Task` lock), real-time SSE streaming replies, Multi-Thread Chat History (`+ New` / `History`), Drag-and-Drop files, Attach Open Tabs, `file://` & PDF Vision/Native PDF fallback, `Summarize Tab`, Code Syntax Highlighting, and Export Chat `.md`. |
 | **Multi-Provider Brain & AES-GCM Vault** | Implemented | Built-in autonomous planner & chat supporting Gemini, Groq, Mistral, Cohere, OpenAI/Custom, and Local Ollama with Auto-Detect Models, Test Connection, Vision toggle, and PBKDF2 + AES-GCM encrypted key storage. |
 | **Continuous Replay & Lifetime Telemetry** | Implemented | Rolling 5-run widescreen video replay (`.webm` export + cursor trails) and permanent lifetime token/time-saved ledger backed by `unlimitedStorage`. |
-| **Hybrid Coordinator + BYOK Subagent** | Implemented | Combine `drishti-exec.mjs run "<goal>"` autonomous subagent tasks with `browser_run` / `drishti-exec.mjs batch` deterministic steps and final-only `close_created_tabs` cleanup. |
+| **Hybrid Coordinator + BYOK Subagent** | Implemented | Combine `drishti-exec.mjs run "<goal>"` autonomous subagent tasks with `browser_run` / `drishti-exec.mjs batch` (`expect` validation, `saveTo` offloading, `close_tab` CLI, `depth: 12` compact AXTree) and final-only `close_created_tabs` cleanup. |
+| **Live Test Lab, About & Power Controls** | Implemented | 1-click **Run Full Suite** diagnostics, `Viewport \| Full-Page` CDP capture with `Save PNG`, custom mission prompt, reliable `AI: PAUSED` / `Bridge OFF` controls across Popup & Sidepanel, plus **About & License** hub (Website, GitHub, live Stars, MIT License). |
 
 ---
 

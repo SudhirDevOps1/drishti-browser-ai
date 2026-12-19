@@ -89,7 +89,7 @@ description: >-
   node "${cliPath}" doctor --pretty
   \`\`\`
 - **MCP Mode (Preferred when available, \`DRISHTI_LAZY_TOOLS=1\`)**: Use \`browser_run({ steps, goal })\` to batch \`replay_start\`, \`new_tab\`, \`navigate\`, \`wait_idle\`, \`wait_for\`, \`click\`, \`type\`, \`scroll_into_view\`, \`axtree\`, \`extract_structured\`, \`capture_api\`, \`webmcp_discover\`, \`webmcp_call\`, \`evaluate\`, \`read\`, \`grep\`, \`wait_download\`, \`screenshot({ path })\`, \`print_pdf({ path })\`, \`replay_flush\`, and \`close_created_tabs\` in 1 call.
-- **CLI Mode Parity (Zero Scratch Scripts)**: NEVER write one-off \`.mjs\`/\`.js\` browser scripts. Use \`drishti-exec.mjs batch "@steps.json"\` (PowerShell-safe, compact single-line JSON output by default):
+- **CLI Mode Parity (Zero Scratch Scripts)**: NEVER write one-off \`.mjs\`/\`.js\` browser scripts. Use \`drishti-exec.mjs batch "@steps.json"\` (supports flat or \`params\` step fields, \`saveAs\`/\`{{var}}\`, \`saveTo\` file offloading, and \`expect: { urlContains, textContains }\` validation):
   \`\`\`powershell
   node "${cliPath}" batch "@steps.json"
   \`\`\`
@@ -101,7 +101,7 @@ description: >-
 ## 3. Next-Gen Standout Tools (Token-Minimal & 99% Reliable)
 | Capability | MCP Tool / \`browser_run\` Step | CLI Command | Best For |
 |---|---|---|---|
-| **CDP AXTree** | \`browser_axtree\` / \`axtree\` | \`axtree [maxNodes]\` | \`@axN\` + \`backendNodeId\` across Shadow DOM & SPAs (~60% fewer tokens); click via \`click({ backendNodeId })\` |
+| **CDP AXTree** | \`browser_axtree\` / \`axtree\` | \`axtree [maxNodes]\` | \`depth: 12\` default, \`compact: true\` single-line \`@axN [role] "name" #id\` (~45% fewer tokens) across Shadow DOM & SPAs; click via \`click({ backendNodeId })\` |
 | **Smart Extractor** | \`browser_extract_structured\` / \`extract_structured\` | \`extract_structured\` | 1-shot \`jsonLd\`, \`openGraph\`, visible \`headings\`, and \`<img>\`/\`<video>\` URLs |
 | **Live API Capture** | \`browser_capture_api\` / \`capture_api\` | \`capture_api <pattern> [ms]\` | Intercept XHR/Fetch JSON via \`Network.getResponseBody\` without DOM scraping |
 | **WebMCP** | \`browser_webmcp_discover\` / \`browser_webmcp_call\` | \`webmcp_discover\` / \`webmcp_call <name> [json]\` | Discover & invoke native \`navigator.modelContext\` / \`[toolname]\` page tools in 1 call |
