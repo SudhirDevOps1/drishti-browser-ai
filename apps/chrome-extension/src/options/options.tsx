@@ -121,6 +121,10 @@ export function OptionsApp() {
   const [copiedSelector, setCopiedSelector] = useState<string | null>(null);
   const [testingMission, setTestingMission] = useState<boolean>(false);
   const [missionSteps, setMissionSteps] = useState<string[]>([]);
+  const [labFullPage, setLabFullPage] = useState<boolean>(false);
+  const [labMissionPrompt, setLabMissionPrompt] = useState<string>('Open Google & search Drishti Browser AI MCP');
+  const [labSuiteRunning, setLabSuiteRunning] = useState<boolean>(false);
+  const [screenshotSizeKb, setScreenshotSizeKb] = useState<number | null>(null);
   const [micStatus, setMicStatus] = useState<'idle' | 'granted' | 'denied'>('idle');
   const [showMicPromptCard, setShowMicPromptCard] = useState<boolean>(false);
   const [replayRuns, setReplayRuns] = useState<any[]>([]);
@@ -333,13 +337,15 @@ export function OptionsApp() {
     setTestingScreenshot(true);
     setScreenshotData(null);
     setScreenshotError(null);
-    chrome.runtime.sendMessage({ type: 'TAKE_SCREENSHOT_LIVE' }, (res) => {
+    setScreenshotSizeKb(null);
+    chrome.runtime.sendMessage({ type: 'TAKE_SCREENSHOT_LIVE', fullPage: labFullPage }, (res) => {
       setTestingScreenshot(false);
       if (res && res.success && res.data) {
         const b64 = res.data.base64 || (typeof res.data === 'string' ? res.data : null);
         if (b64) {
           const formatted = b64.startsWith('data:image') ? b64 : `data:image/png;base64,${b64}`;
           setScreenshotData(formatted);
+          setScreenshotSizeKb(Math.round((b64.length * 0.75) / 1024));
         } else {
           setScreenshotError('No viewport image captured');
         }
@@ -377,23 +383,43 @@ export function OptionsApp() {
   };
 
   const handleTestMission = () => {
+    const goal = labMissionPrompt.trim() || 'Open Google & search Drishti Browser AI MCP';
     setTestingMission(true);
-    setMissionSteps(['🚀 Initializing autonomous AI mission runner...']);
+    setMissionSteps([`Initializing autonomous mission: ${goal}`]);
 
     chrome.runtime.sendMessage(
       {
         type: 'EXECUTE_NATURAL_TASK',
-        payload: { prompt: 'Open Google & search Java DSA tutorials, then inspect results', mode: 'auto' },
+        payload: { prompt: goal, mode: 'auto' },
       },
       (res) => {
         setTestingMission(false);
         if (res && res.steps) {
           setMissionSteps(res.steps);
         } else {
-          setMissionSteps(['✅ Mission completed successfully']);
+          setMissionSteps(['Mission completed successfully']);
         }
       }
     );
+  };
+
+  const handleRunAllLabTests = () => {
+    setLabSuiteRunning(true);
+    handleTestBridge();
+    setTimeout(() => handleTestScreenshot(), 250);
+    setTimeout(() => {
+      handleTestDom();
+      setLabSuiteRunning(false);
+    }, 650);
+  };
+
+  const handleClearLab = () => {
+    setPingResult(null);
+    setScreenshotData(null);
+    setScreenshotError(null);
+    setScreenshotSizeKb(null);
+    setDomSnapshotData(null);
+    setMissionSteps([]);
   };
 
   const handleCopyPrompt = () => {
@@ -539,19 +565,37 @@ export function OptionsApp() {
             {/* Tab: Interactive Live Test Lab */}
             {activeTab === 'test-lab' && (
               <div className="card-linear rounded-2xl p-6 space-y-6 animate-in fade-in duration-200">
-                <div className="flex items-start justify-between border-b border-slate-800/80 pb-5">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800/80 pb-5">
                   <div>
                     <h2 className="text-base font-extrabold text-white flex items-center gap-2">
                       <FlaskConical className="w-5 h-5 text-cyan-400" />
                       Interactive Live AI Test Lab
                     </h2>
                     <p className="text-xs text-slate-400 mt-1">
-                      Directly verify how AI agents interact with your Chrome browser in real time.
+                      Directly verify how AI agents interact with your Chrome/Brave browser in real time.
                     </p>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                    Live Diagnostics
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleRunAllLabTests}
+                      disabled={labSuiteRunning || testingPing || testingScreenshot || testingDom}
+                      className="btn-interactive text-[11px] font-bold px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow disabled:opacity-50 inline-flex items-center gap-1.5"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      {labSuiteRunning ? 'Running Suite...' : 'Run Full Suite'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearLab}
+                      className="btn-interactive text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition"
+                    >
+                      Clear
+                    </button>
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                      Live Diagnostics
+                    </span>
+                  </div>
                 </div>
 
                 {/* 4 Interactive Test Cards */}
@@ -581,30 +625,55 @@ export function OptionsApp() {
                     )}
                   </div>
 
-                  {/* Test 2: Live Viewport Screenshot */}
-                  <div className="p-4 rounded-xl bg-slate-900/50 border border-slate-800 space-y-3">
-                    <div className="flex items-center justify-between">
+                  {/* Test 2: Live Viewport / Full-Page CDP Screenshot */}
+                  <div className="p-4 rounded-xl bg-slate-900/50 border border-slate-800 hover:border-indigo-500/30 transition space-y-3">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-white flex items-center gap-1.5">
                         <Camera className="w-4 h-4 text-indigo-400" />
                         2. Live Tab Screenshot
                       </span>
-                      <button
-                        onClick={handleTestScreenshot}
-                        disabled={testingScreenshot}
-                        className="btn-interactive text-[11px] font-bold px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white shadow"
-                      >
-                        {testingScreenshot ? 'Capturing...' : 'Capture Viewport'}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setLabFullPage((v) => !v)}
+                          className={`text-[10px] font-bold px-2 py-1 rounded-md border transition ${
+                            labFullPage
+                              ? 'bg-cyan-950/70 border-cyan-500/50 text-cyan-300'
+                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                          }`}
+                          title="Toggle CDP Full-Page Capture (captureBeyondViewport)"
+                        >
+                          {labFullPage ? 'Full-Page' : 'Viewport'}
+                        </button>
+                        <button
+                          onClick={handleTestScreenshot}
+                          disabled={testingScreenshot}
+                          className="btn-interactive text-[11px] font-bold px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white shadow"
+                        >
+                          {testingScreenshot ? 'Capturing...' : labFullPage ? 'Capture Full' : 'Capture'}
+                        </button>
+                      </div>
                     </div>
                     <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Captures the active tab viewport via Chrome Scripting and renders the visual snapshot.
+                      Captures either the visible viewport or full scrollable page via CDP <code className="text-indigo-300">Page.captureScreenshot</code>.
                     </p>
                     {screenshotData ? (
                       <div className="mt-2 rounded-lg overflow-hidden border border-slate-700 max-h-48 relative group shadow-lg">
                         <img src={screenshotData} alt="Live Tab Capture" className="w-full object-cover" />
-                        <span className="absolute bottom-1 right-1 bg-black/85 text-[9px] text-emerald-400 px-2 py-0.5 rounded font-mono border border-emerald-500/30">
-                          Verified HD
-                        </span>
+                        <div className="absolute bottom-1.5 right-1.5 flex items-center gap-1.5">
+                          {screenshotSizeKb !== null && (
+                            <span className="bg-black/85 text-[9px] text-cyan-300 px-2 py-0.5 rounded font-mono border border-cyan-500/30">
+                              {screenshotSizeKb} KB {labFullPage ? 'Full' : 'View'}
+                            </span>
+                          )}
+                          <a
+                            href={screenshotData}
+                            download={`drishti-capture-${Date.now().toString(36)}.png`}
+                            className="bg-black/85 hover:bg-indigo-900 text-[9px] text-emerald-300 px-2 py-0.5 rounded font-mono border border-emerald-500/30 transition"
+                          >
+                            Save PNG
+                          </a>
+                        </div>
                       </div>
                     ) : screenshotError ? (
                       <div className="mt-2 p-2.5 rounded-lg bg-amber-950/40 border border-amber-800/50 text-[11px] text-amber-300 flex items-center gap-2">
@@ -835,8 +904,8 @@ export function OptionsApp() {
                   </div>
 
                   {/* Test 4: End-to-End Autonomous Mission */}
-                  <div className="p-4 rounded-xl bg-slate-900/50 border border-slate-800 space-y-3">
-                    <div className="flex items-center justify-between">
+                  <div className="p-4 rounded-xl bg-slate-900/50 border border-slate-800 hover:border-purple-500/30 transition space-y-3">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-white flex items-center gap-1.5">
                         <Play className="w-4 h-4 text-purple-400" />
                         4. Autonomous AI Mission
@@ -850,13 +919,20 @@ export function OptionsApp() {
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Runs a complete end-to-end task: opens Google, types search query, and extracts top search results.
+                      Customize any end-to-end task goal and verify live execution steps directly inside Chrome/Brave.
                     </p>
+                    <input
+                      type="text"
+                      value={labMissionPrompt}
+                      onChange={(e) => setLabMissionPrompt(e.target.value)}
+                      placeholder="Enter custom mission goal..."
+                      className="w-full px-3 py-1.5 rounded-lg bg-[#060a12] border border-slate-800 focus:border-purple-500/60 focus:outline-none text-[11px] text-slate-200 placeholder-slate-500 font-mono"
+                    />
                     {missionSteps.length > 0 && (
-                      <div className="p-2.5 rounded-lg bg-purple-950/30 border border-purple-800/40 text-[11px] space-y-1 text-purple-300 font-mono">
+                      <div className="p-2.5 rounded-lg bg-purple-950/30 border border-purple-800/40 text-[11px] space-y-1 text-purple-300 font-mono max-h-40 overflow-y-auto">
                         {missionSteps.map((s, idx) => (
-                          <div key={idx} className="flex items-center gap-1.5">
-                            <span className="text-emerald-400">✓</span>
+                          <div key={idx} className="flex items-start gap-1.5">
+                            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                             <span>{s}</span>
                           </div>
                         ))}

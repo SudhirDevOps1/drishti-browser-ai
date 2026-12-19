@@ -4060,7 +4060,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === 'TAKE_SCREENSHOT_LIVE') {
-    takeScreenshot({})
+    takeScreenshot({ fullPage: Boolean(msg.fullPage) })
       .then((res) => sendResponse({ success: true, data: res }))
       .catch((err) => sendResponse({ success: false, error: String(err) }));
     return true;
