@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.1.4](https://github.com/SudhirDevOps1/drishti-browser-ai/compare/drishti-browser-ai-v0.1.3...drishti-browser-ai-v0.1.4) (2026-12-19)
+
+
+### 🚀 Features & Capabilities
+
+* add autonomous chat workspace, gemini tts, encrypted vault, and multi-provider brain ([3703840](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/3703840b219482e9ef5c0b3014bcd5987b191cda))
+* add github repo, developer, and cached stars badge across extension ([7c823e5](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/7c823e5dffe63e98e0d77bc031f7c1a9cd21c19e))
+* add native messaging, persistent CDP, bridge power switch, and reliability fixes ([10bf960](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/10bf960a40c353d84f7e66c199c7eb3357ad343a))
+* add persistent self-learning memory for autonomous browser agent ([d43d8ec](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/d43d8ec53b12542b57cbda88b9efb6577b7128e6))
+* add personalized user memory and preferences in indexeddb ([5fb9bd6](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/5fb9bd6c4a3e4029a6fe7f4cb3e4db19403f33e4))
+* add self-learning memory and personalization dashboard card ([c27bb6a](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/c27bb6ad92b35fd712ca7423cd583d231c30b0cd))
+* add site context classifier and stats to self-learning memory ([2a85566](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/2a85566b116cefa5699183ad300eac623fef4bf9))
+* add sse chat streaming, multi-thread history, fullPage cdp screenshot, and package filter fix ([fd2e764](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/fd2e7646d7ad33eb0d16cef642adc833746da76b))
+* add website, mit license, releases, and dedicated about tab ([35e1fde](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/35e1fde165fd378f1dcb67ac095fa1dda5c27c5d))
+* **mcp,cli,ext:** add AXTree, WebMCP, structured extractor, API capture, and batch parity ([ae012f2](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/ae012f2eb112e849cfca0dc466054e54b9aab3e7))
+* **mcp:** add browser_evaluate/read/grep, fix auth_fail startup and reliability ([8de4433](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/8de4433c9b81f64288ffcb71ac7769e3189f0ccd))
+* migrate self-learning memory to indexeddb via dexie.js ([2ec8e33](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/2ec8e3315348a5bd36882696d5e7ed0ee8c81b6f))
+* upgrade live test lab with full-suite run, fullPage cdp, and custom mission ([bebcaf8](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/bebcaf872ac6ad0436b4b5df751ca9f7c9c40eb8))
+
+
+### 🐛 Bug Fixes & Stability
+
+* add pdf/file tab vision fallback and 3-way auto/chat/task lock ([447b31b](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/447b31b4b0918c8749e0ed95954a3180e80d9ae1))
+* make pause and bridge power buttons reliable across popup and sidepanel ([62ee541](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/62ee541845fd68e9eec75834817dc5b24f33357a))
+* **mcp:** batch browser_run steps, path screenshots, and click readiness ([1a4ce16](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/1a4ce162e0556ccd5a04b844c4c6dee8f2af87c4))
+* resolve 5 real e2e bugs in bridge allowlist, batch, and read ([bdb416a](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/bdb416a029fcff9eff34d6301348e48ec01ec65d))
+
+
+### ⚡ Performance & Smoothness
+
+* compact axtree depth 12, expect validator, saveTo offload, and planner compaction ([63b5624](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/63b56244fb7b7d3526374705cae95cc6f3cc1c21))
+
+
+### 🛡️ Security & Privacy
+
+* **deps:** patch cross-spawn and minimatch, sync hardening updates ([5ed1d74](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/5ed1d741ad30bc1859e060df2e9fa94bf3187982))
+* remove hardcoded local paths from setup-agent skill template ([f987012](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/f98701242dcbbda1a6032a63f298f3c4eb54d831))
+
+
+### 📚 Documentation & Guides
+
+* deduplicate skill sections and sync readme, changelog, and showcase ([857f37b](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/857f37bcfbc6b36914f52c692a7c1a4bb40dcc34))
+* **showcase:** update web-showcase with 51 MCP tools, AXTree, WebMCP, and live benchmark ([659479c](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/659479cb4fe768de5924bc7950095086cff1a9ee))
+* sync skills, markdown docs, and web showcase with sse streaming and fullPage ([9f7a46e](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/9f7a46e557fa22967863a23d1b401f8d01a5bc7d))
+* sync skills, readme, changelog, and web showcase with latest upgrades ([15bb3d8](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/15bb3d8cb08452f4718c3dfa1f35435f97a6b0d9))
+* update skill, readme, changelog, universal prompt, and web showcase ([668ebef](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/668ebef4fadf6c820e47c81bb974d2752a496255))
+
+
+### ⚙️ CI/CD & Release Engineering
+
+* fix ci.yml workflow expression and add workflow_dispatch to release-please ([8cac3a7](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/8cac3a70879ab9ff1090ea8ee0e77d702f517a3c))
+
+
+### 🔧 Maintenance & Dependencies
+
+* **release:** sync v0.1.3 SSOT version surfaces and release CI check ([c5df821](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/c5df8216b9c0058b9e4df40de773338c91d7c571))
+
 ## [0.1.3](https://github.com/SudhirDevOps1/drishti-browser-ai/compare/drishti-browser-ai-v0.1.2...drishti-browser-ai-v0.1.3) (2026-11-26)
 
 
