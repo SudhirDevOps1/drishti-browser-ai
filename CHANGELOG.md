@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5](https://github.com/SudhirDevOps1/drishti-browser-ai/compare/drishti-browser-ai-v0.1.4...drishti-browser-ai-v0.1.5) (2026-12-19)
+
+
+### 🔧 Maintenance & Dependencies
+
+* expand ssot version sync to all surfaces and align to v0.1.4 ([3a554f2](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/3a554f25cb8f34e1c031dbebb13f3e65821d5fad))
+
 ## [0.1.4](https://github.com/SudhirDevOps1/drishti-browser-ai/compare/drishti-browser-ai-v0.1.3...drishti-browser-ai-v0.1.4) (2026-12-19)
 
 
