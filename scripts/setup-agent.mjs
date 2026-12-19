@@ -73,24 +73,25 @@ function writeJsonSafe(filePath, data, dryRun) {
 }
 
 function installSkill(targetDir, dryRun) {
+  const cliPath = path.join(repoRoot, 'scripts', 'drishti-exec.mjs');
   const skillContent = `---
 name: drishti-browser-agent
 description: >-
   Production-grade autonomous browser controller for the user's live Chrome and Brave browser via Drishti Browser AI (दृष्टि). Use whenever the user asks to browse websites, open URLs, search, play media, click buttons, fill forms, download generated assets (e.g. Google Flow), extract data/tables, inspect tabs, or automate web tasks. Supports both Drishti MCP tools (browser_run, browser_click, browser_wait_download) and the unified CLI runner (drishti-exec.mjs).
 ---
 
-# Drishti Browser AI — Agent Protocol (v0.1.3, 52 MCP Tools)
+# Drishti Browser AI — Agent Protocol (v0.1.3, 51 MCP Tools + BYOK Subagent)
 
 ## 1. Transport, Health & Parity
 - **Zero-Token Native Pipe**: Connects automatically via Native Messaging (\`com.drishti.bridge\`) + Named Pipe (\`\\\\.\\pipe\\drishti-bridge\`) across Chrome, Brave, Edge, and Chromium (WebSocket \`ws://127.0.0.1:7483\` is automatic fallback).
 - **1-Command Health Check**:
   \`\`\`powershell
-  node "d:\\coding project\\chrome extension\\scripts\\drishti-exec.mjs" doctor --pretty
+  node "${cliPath}" doctor --pretty
   \`\`\`
 - **MCP Mode (Preferred when available, \`DRISHTI_LAZY_TOOLS=1\`)**: Use \`browser_run({ steps, goal })\` to batch \`replay_start\`, \`new_tab\`, \`navigate\`, \`wait_idle\`, \`wait_for\`, \`click\`, \`type\`, \`scroll_into_view\`, \`axtree\`, \`extract_structured\`, \`capture_api\`, \`webmcp_discover\`, \`webmcp_call\`, \`evaluate\`, \`read\`, \`grep\`, \`wait_download\`, \`screenshot({ path })\`, \`print_pdf({ path })\`, \`replay_flush\`, and \`close_created_tabs\` in 1 call.
 - **CLI Mode Parity (Zero Scratch Scripts)**: NEVER write one-off \`.mjs\`/\`.js\` browser scripts. Use \`drishti-exec.mjs batch "@steps.json"\` (PowerShell-safe, compact single-line JSON output by default):
   \`\`\`powershell
-  node "d:\\coding project\\chrome extension\\scripts\\drishti-exec.mjs" batch "@steps.json"
+  node "${cliPath}" batch "@steps.json"
   \`\`\`
 
 ## 2. Variable Interpolation (\`saveAs\` + \`{{var}}\`) & SPA Waiting
@@ -109,7 +110,7 @@ description: >-
 - Never assume a download failed right after clicking a \`Download\` button — browsers fetch/encode assets into \`.tmp\` files for 2–8 seconds.
 - **Always** follow a download click with \`browser_wait_download({ timeoutMs: 15000 })\` (MCP) or:
   \`\`\`powershell
-  node "d:\\coding project\\chrome extension\\scripts\\drishti-exec.mjs" wait_download 15000
+  node "${cliPath}" wait_download 15000
   \`\`\`
 - For direct media URLs, use \`browser_download({ url, filename })\` or \`drishti-exec.mjs download <url> [filename]\`.
 
@@ -118,6 +119,8 @@ description: >-
 - Pass \`path\` to \`browser_screenshot({ path })\` (or inside \`browser_run\` \`screenshot\` step) to write PNG directly to disk with compact \`{ ok, path, sizeBytes }\` output; use \`browser_print_pdf({ path })\` or \`drishti-exec.mjs print_pdf out.pdf\` for PDFs.
 - **Final-Only Tab Cleanup (Never Close Mid-Task):** Do **NOT** close tabs at the end of intermediate batches (\`closeCreatedTabs\` defaults to \`false\`). Keep tabs open so you can \`switch_tab\` / \`use_tab\` and recover (\`keptOpenTabIds\`) if any step fails. Only call \`browser_close_created_tabs\` / \`drishti-exec.mjs close_created_tabs\` **once at the very end** after the entire mission succeeds.
 - **Continuous Video Replay & \`.webm\` Export:** Wrap multi-batch tasks with \`replay_start\` -> actions -> \`replay_flush\` so every click/dropdown/scroll records into **1 continuous video** with pre-click frames, Bezier cursor flow (\`fromX, fromY -> x, y\`), \`.webm\` export, and permanent lifetime telemetry in Settings → Telemetry & Status. Check \`status\` for \`lockedTabId\`, **AI: PAUSED**, or **Turn OFF** bridge state.
+- **Hybrid Coordinator + BYOK Subagent (\`drishti-exec.mjs run\`):** Delegate autonomous multi-step browser research or UI tasks to Drishti's built-in BYOK Subagent (\`node "${cliPath}" run "<goal>"\`) while keeping \`drishti-exec.mjs batch\` / MCP tools for deterministic extraction, screenshots, PDFs, and final tab cleanup (\`close_created_tabs\`).
+- **Sidepanel Chat & Task Modes (\`Auto | Chat | Task\`):** Control Deck supports a 3-way lock (\`Auto\` for smart intent detection, \`Chat\` for Q&A/code/attached tabs/files/PDFs, \`Task\` for locked browser automation), Drag-and-Drop files, \`file://\` & PDF Vision/Native PDF fallback, Gemini Native TTS (\`Google हिन्दी\` fallback), AES-GCM Encrypted Vault, and Multi-Provider Brain (Gemini, Groq, Mistral, Cohere, OpenAI/Custom, Ollama).
 - Never script \`chrome://\` URLs, bypass CAPTCHAs, or commit \`.drishti-token\`. Use \`browser_request_human_help({ kind, reason })\` for logins/payments/2FA and \`browser_audit({ tool, outcome, since, limit })\` for diagnostics.
 `;
   if (!dryRun) {
