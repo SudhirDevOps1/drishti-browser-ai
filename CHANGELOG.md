@@ -5,6 +5,8 @@
 
 ### 🚀 Features & Capabilities
 
+* **self-learning-memory:** add persistent **Dexie.js IndexedDB** (`DrishtiDB` v2) storing up to 5,000 learned workflows, 2,000 `avoidSelectors`, automatic site context classifier (`media | code | docs | search | shopping | social`), and zero-token personalized user preferences (`userPreferences`) with auto-migration from `chrome.storage.local`
+* **docs-dedupe:** remove duplicate headings/sections in `SKILL.md` and `setup-agent.mjs` and align `README.md` (`51 Tools`, `57/57` Vitest, `v0.1.3`)
 * **perf-reliability:** add compact AXTree (`depth: 12`, persistent `Accessibility.enable`), post-action `expect` validator, `saveTo` disk offloading, planner context compaction, and fix 5 live E2E bugs (`REPLAY_START`/`REPLAY_FLUSH`/`CLOSE_CREATED_TABS` bridge allowlist, flat batch params, `read` content forwarding, `close_tab` CLI, `waitIdle` guard)
 * **ui-brand-controls:** add Website, MIT License, Releases, live cached GitHub Stars, and dedicated `About & License` Options tab; upgrade Live Test Lab (`Run Full Suite`, `Full-Page` toggle, custom mission goal); fix Popup & Sidepanel `AI: PAUSED` and `Bridge OFF` controls
 * **chat-streaming-history:** add real-time SSE token-by-token streaming across Gemini/OpenAI/Groq/Mistral/Cohere/Ollama, multi-thread saved Chat History (`+ New` / `History`), `fullPage: true` CDP screenshots (`captureBeyondViewport`), and `@drishti-browser-ai/*` workspace script filters

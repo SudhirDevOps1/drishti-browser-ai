@@ -59,7 +59,7 @@ const data = siteData as SiteData;
 /* ─── Static data ────────────────────────────────────────── */
 const STATS = [
   { value: data.mcpTools?.length || 51, suffix: '', label: 'MCP Tools', icon: Zap },
-  { value: 56, suffix: '', label: 'Unit Tests', icon: Check },
+  { value: 57, suffix: '', label: 'Unit Tests', icon: Check },
   { value: 4, suffix: '', label: 'E2E Playwright', icon: Play },
   { value: data.docs.length || 10, suffix: '', label: 'Doc Guides', icon: BookOpen },
   { value: 7, suffix: '', label: 'Packages', icon: Package },
@@ -149,11 +149,11 @@ const FEATURES = [
   },
   {
     icon: Lock,
-    title: 'Multi-Provider Brain & AES-GCM Vault',
-    badge: '6 Providers + BYOK',
+    title: 'Self-Learning Memory & AES-GCM Vault',
+    badge: 'Dexie.js · 6 Providers',
     color: 'violet',
-    desc: 'Supports Gemini, Groq, Mistral, Cohere, OpenAI/Custom, and Local Ollama with Auto-Detect Models, Test Connection, and PBKDF2 + AES-GCM encrypted key storage.',
-    highlight: 'Zero Plaintext Keys',
+    desc: 'IndexedDB (DrishtiDB v2) stores 5,000+ learned workflows, avoidSelectors, site context types, and personalized user preferences alongside PBKDF2 + AES-GCM encrypted keys.',
+    highlight: 'IndexedDB + Zero Plaintext',
   },
 ];
 

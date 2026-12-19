@@ -88,14 +88,16 @@ description: >-
   \`\`\`powershell
   node "${cliPath}" doctor --pretty
   \`\`\`
-- **MCP Mode (Preferred when available, \`DRISHTI_LAZY_TOOLS=1\`)**: Use \`browser_run({ steps, goal })\` to batch \`replay_start\`, \`new_tab\`, \`navigate\`, \`wait_idle\`, \`wait_for\`, \`click\`, \`type\`, \`scroll_into_view\`, \`axtree\`, \`extract_structured\`, \`capture_api\`, \`webmcp_discover\`, \`webmcp_call\`, \`evaluate\`, \`read\`, \`grep\`, \`wait_download\`, \`screenshot({ path })\`, \`print_pdf({ path })\`, \`replay_flush\`, and \`close_created_tabs\` in 1 call.
+- **MCP Mode (\`DRISHTI_LAZY_TOOLS=1\`)**: Use \`browser_run({ steps, goal })\` to batch \`replay_start\`, \`new_tab\`, \`navigate\`, \`wait_idle\`, \`wait_for\`, \`click\`, \`type\`, \`scroll_into_view\`, \`axtree\`, \`extract_structured\`, \`capture_api\`, \`webmcp_discover\`, \`webmcp_call\`, \`evaluate\`, \`read\`, \`grep\`, \`wait_download\`, \`screenshot({ path, fullPage })\`, \`print_pdf({ path })\`, \`replay_flush\`, and \`close_created_tabs\` in 1 call.
 - **CLI Mode Parity (Zero Scratch Scripts)**: NEVER write one-off \`.mjs\`/\`.js\` browser scripts. Use \`drishti-exec.mjs batch "@steps.json"\` (supports flat or \`params\` step fields, \`saveAs\`/\`{{var}}\`, \`saveTo\` file offloading, and \`expect: { urlContains, textContains }\` validation):
   \`\`\`powershell
   node "${cliPath}" batch "@steps.json"
   \`\`\`
 
-## 2. Variable Interpolation (\`saveAs\` + \`{{var}}\`) & SPA Waiting
-- Any step in \`browser_run\` or \`drishti-exec.mjs batch\` can set \`"saveAs": "varName"\` (captures \`value ?? url ?? filename ?? text ?? markdown ?? tabId\`) and reuse \`"{{varName}}"\` in later steps (\`navigate\`, \`download\`, \`type\`, etc.) with **zero extra LLM round-trips**.
+## 2. Variable Interpolation, Validation & SPA Waiting
+- Any step in \`browser_run\` or \`drishti-exec.mjs batch\` can set \`"saveAs": "varName"\` (captures \`value ?? url ?? filename ?? content ?? text ?? markdown ?? compactText ?? tabId\`) and reuse \`"{{varName}}"\` in later steps with **zero extra LLM round-trips**.
+- Use \`"saveTo": "path"\` to offload large \`axtree\`/\`read\`/\`evaluate\` results directly to disk (~30 tokens returned).
+- Use \`"expect": { "urlContains": "...", "textContains": "..." }\` on \`click\`/\`navigate\` steps to fail loudly if a SPA click had no effect.
 - Prefer \`wait_idle\` (\`quietMs: 350, timeoutMs: 5000\`) over blind \`wait({ ms: 2000 })\` on React/Next.js/Flow SPAs.
 
 ## 3. Next-Gen Standout Tools (Token-Minimal & 99% Reliable)
@@ -106,7 +108,7 @@ description: >-
 | **Live API Capture** | \`browser_capture_api\` / \`capture_api\` | \`capture_api <pattern> [ms]\` | Intercept XHR/Fetch JSON via \`Network.getResponseBody\` without DOM scraping |
 | **WebMCP** | \`browser_webmcp_discover\` / \`browser_webmcp_call\` | \`webmcp_discover\` / \`webmcp_call <name> [json]\` | Discover & invoke native \`navigator.modelContext\` / \`[toolname]\` page tools in 1 call |
 
-## 2. Asynchronous Downloads (Google Flow, Export, Media)
+## 4. Asynchronous Downloads (Google Flow, Export, Media)
 - Never assume a download failed right after clicking a \`Download\` button — browsers fetch/encode assets into \`.tmp\` files for 2–8 seconds.
 - **Always** follow a download click with \`browser_wait_download({ timeoutMs: 15000 })\` (MCP) or:
   \`\`\`powershell
@@ -114,13 +116,12 @@ description: >-
   \`\`\`
 - For direct media URLs, use \`browser_download({ url, filename })\` or \`drishti-exec.mjs download <url> [filename]\`.
 
-## 3. Token-Efficient Inspection & Reliability
-- Prefer \`browser_axtree()\` (CDP Accessibility Tree \`@axN\` + \`backendNodeId\`, ~60% fewer tokens), \`browser_extract_structured()\` (1-shot JSON-LD/OG/media), \`browser_webmcp_discover()\` / \`browser_webmcp_call()\`, \`browser_capture_api({ urlPattern })\`, \`browser_snapshot()\` (\`visibleOnly\` \`@eN\` refs), \`browser_read({ selector, maxChars })\`, and \`browser_grep({ pattern })\` over full-page dumps or repeated screenshots.
-- Pass \`path\` to \`browser_screenshot({ path, fullPage })\` (or inside \`browser_run\` \`screenshot\` step; set \`fullPage: true\` for full scrollable CDP capture) to write PNG directly to disk with compact \`{ ok, path, sizeBytes }\` output; use \`browser_print_pdf({ path })\` or \`drishti-exec.mjs print_pdf out.pdf\` for PDFs.
-- **Final-Only Tab Cleanup (Never Close Mid-Task):** Do **NOT** close tabs at the end of intermediate batches (\`closeCreatedTabs\` defaults to \`false\`). Keep tabs open so you can \`switch_tab\` / \`use_tab\` and recover (\`keptOpenTabIds\`) if any step fails. Only call \`browser_close_created_tabs\` / \`drishti-exec.mjs close_created_tabs\` **once at the very end** after the entire mission succeeds.
-- **Continuous Video Replay & \`.webm\` Export:** Wrap multi-batch tasks with \`replay_start\` -> actions -> \`replay_flush\` so every click/dropdown/scroll records into **1 continuous video** with pre-click frames, Bezier cursor flow (\`fromX, fromY -> x, y\`), \`.webm\` export, and permanent lifetime telemetry in Settings → Telemetry & Status. Check \`status\` for \`lockedTabId\`, **AI: PAUSED**, or **Turn OFF** bridge state.
-- **Hybrid Coordinator + BYOK Subagent (\`drishti-exec.mjs run\`):** Delegate autonomous multi-step browser research or UI tasks to Drishti's built-in BYOK Subagent (\`node "${cliPath}" run "<goal>"\`) while keeping \`drishti-exec.mjs batch\` / MCP tools for deterministic extraction, screenshots, PDFs, and final tab cleanup (\`close_created_tabs\`).
-- **Sidepanel Chat & Task Modes (\`Auto | Chat | Task\`):** Control Deck supports a 3-way lock (\`Auto\` for smart intent detection, \`Chat\` for Q&A/code/attached tabs/files/PDFs with real-time SSE streaming + multi-thread History, \`Task\` for locked browser automation), Drag-and-Drop files, \`file://\` & PDF Vision/Native PDF fallback, Gemini Native TTS (\`Google हिन्दी\` fallback), AES-GCM Encrypted Vault, and Multi-Provider Brain (Gemini, Groq, Mistral, Cohere, OpenAI/Custom, Ollama).
+## 5. Self-Learning Memory, Cleanup & Safety
+- **Self-Improving Memory (Dexie.js IndexedDB):** Extension persists up to 5,000 learned workflows, 2,000 \`avoidSelectors\`, automatic site context classification (\`media | code | docs | search | shopping | social\`), and personalized user preferences (\`userPreferences\`).
+- **Disk Screenshots & PDFs:** Pass \`path\` to \`browser_screenshot({ path, fullPage: true })\` or \`browser_print_pdf({ path })\` to write directly to disk without base64 bloat.
+- **Final-Only Tab Cleanup:** Do **NOT** close tabs mid-task (\`closeCreatedTabs\` defaults to \`false\`). Only call \`browser_close_created_tabs\` / \`drishti-exec.mjs close_created_tabs\` (or \`close_tab <tabId>\`) **once at the very end** after the entire mission succeeds.
+- **Continuous Video Replay:** Wrap multi-batch tasks with \`replay_start\` -> actions -> \`replay_flush\` to record 1 continuous replay with Bezier cursor flow and \`.webm\` export.
+- **Hybrid Coordinator + BYOK Subagent:** Delegate autonomous multi-step tasks via \`drishti-exec.mjs run "<goal>"\` while using \`batch\`/MCP for deterministic steps. Sidepanel supports \`Auto | Chat | Task\` lock, SSE streaming, multi-thread History, \`file://\`/PDF fallback, Gemini Native TTS, AES-GCM Vault, and \`About & License\` hub.
 - Never script \`chrome://\` URLs, bypass CAPTCHAs, or commit \`.drishti-token\`. Use \`browser_request_human_help({ kind, reason })\` for logins/payments/2FA and \`browser_audit({ tool, outcome, since, limit })\` for diagnostics.
 `;
   if (!dryRun) {

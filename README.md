@@ -17,7 +17,7 @@
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-v2024--11--05-00E5FF?style=flat-square" alt="MCP Protocol" /></a>
   <a href="https://developer.chrome.com/docs/extensions/mv3/intro/"><img src="https://img.shields.io/badge/Chrome%20%26%20Brave-Manifest_V3-625BFF?style=flat-square" alt="Chrome MV3" /></a>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-Strict_v5.7-3178C6?style=flat-square" alt="TypeScript Strict" /></a>
-  <a href="https://vitest.dev/"><img src="https://img.shields.io/badge/Vitest-56%2F56_Passing-10B981?style=flat-square" alt="Vitest" /></a>
+  <a href="https://vitest.dev/"><img src="https://img.shields.io/badge/Vitest-57%2F57_Passing-10B981?style=flat-square" alt="Vitest" /></a>
   <a href="https://playwright.dev/"><img src="https://img.shields.io/badge/Playwright_E2E-4%2F4_Passing-10B981?style=flat-square" alt="Playwright E2E" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-625BFF?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -46,9 +46,9 @@ Unlike headless browser scrapers that lose your logged-in sessions or operate in
 
 ---
 
-## Actual Application Screenshots (`v0.1.2`)
+## Actual Application Screenshots (`v0.1.3`)
 
-| Drishti Control Deck (`v0.1.2` Sidepanel) | Extension Gateway (`MCP ONLINE`) |
+| Drishti Control Deck (`v0.1.3` Sidepanel) | Extension Gateway (`MCP ONLINE`) |
 |:---:|:---:|
 | ![Drishti Control Deck](apps/web-showcase/public/gallery/sidepanel-control-deck.png) | ![Drishti Gateway Popup](apps/web-showcase/public/gallery/popup-quick-status.png) |
 
@@ -74,6 +74,7 @@ Unlike headless browser scrapers that lose your logged-in sessions or operate in
 | **Continuous Replay & Lifetime Telemetry** | Implemented | Rolling 5-run widescreen video replay (`.webm` export + cursor trails) and permanent lifetime token/time-saved ledger backed by `unlimitedStorage`. |
 | **Hybrid Coordinator + BYOK Subagent** | Implemented | Combine `drishti-exec.mjs run "<goal>"` autonomous subagent tasks with `browser_run` / `drishti-exec.mjs batch` (`expect` validation, `saveTo` offloading, `close_tab` CLI, `depth: 12` compact AXTree) and final-only `close_created_tabs` cleanup. |
 | **Live Test Lab, About & Power Controls** | Implemented | 1-click **Run Full Suite** diagnostics, `Viewport \| Full-Page` CDP capture with `Save PNG`, custom mission prompt, reliable `AI: PAUSED` / `Bridge OFF` controls across Popup & Sidepanel, plus **About & License** hub (Website, GitHub, live Stars, MIT License). |
+| **Self-Learning & Personalized Memory (`Dexie.js`)** | Implemented | IndexedDB (`DrishtiDB` v2) storing up to 5,000 learned workflows, 2,000 `avoidSelectors`, automatic site context classifier (`media \| code \| docs \| search \| shopping \| social`), and zero-token user preference extraction (`userPreferences`). |
 
 ---
 
@@ -97,7 +98,7 @@ graph TD
   end
 
   subgraph MCP_GATEWAY ["MCP Server (apps/mcp-server)"]
-    MS["68 MCP Tools (@modelcontextprotocol/sdk + Zod)"]
+    MS["51 MCP Tools (@modelcontextprotocol/sdk + Zod)"]
     SQL["node:sqlite Memory & Selector Cache"]
     CLI["scripts/drishti-exec.mjs (CLI + batch)"]
   end
@@ -131,7 +132,7 @@ graph TD
 
 ---
 
-## MCP Tools Catalog (68 Tools)
+## MCP Tools Catalog (51 Tools)
 
 Registered tool definitions live in `apps/mcp-server/src/tools/index.ts`; parameter schemas and examples are documented in [docs/mcp-tools-reference.md](docs/mcp-tools-reference.md).
 
