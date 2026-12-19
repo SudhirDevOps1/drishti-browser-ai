@@ -459,6 +459,14 @@ Commands:
         break;
       }
 
+      case 'close_tab': {
+        const tabId = parseBoundedInt(args[1], 0, 0, Number.MAX_SAFE_INTEGER);
+        if (!tabId) throw new Error('Usage: drishti-exec.mjs close_tab <tabId>');
+        const res = await executeBridgeCommand('CLOSE_TAB', { tabId });
+        console.log(JSON.stringify(res, null, 2));
+        break;
+      }
+
       case 'print_pdf': {
         const outPath = path.resolve(args[1] || 'page.pdf');
         const res = await executeBridgeCommand('PRINT_PDF', { format: 'A4' }, 30000);
@@ -554,7 +562,8 @@ Commands:
             if (parsed.stopOnError !== false) break;
             continue;
           }
-          const params = interpolate({ ...(step.params || {}) });
+          const { action: _a, params: rawParams, saveAs: _s, ...rest } = step;
+          const params = interpolate({ ...rest, ...(rawParams || {}) });
           if (!params.tabId && activeBatchTabId) params.tabId = activeBatchTabId;
           const t0 = Date.now();
           try {
@@ -566,7 +575,7 @@ Commands:
               activeBatchTabId = params.tabId;
             }
             if (step.saveAs) {
-              const captured = r.value ?? r.url ?? r.filename ?? r.text ?? r.markdown ?? r.tabId ?? '';
+              const captured = r.value ?? r.url ?? r.filename ?? r.content ?? r.text ?? r.markdown ?? r.tabId ?? '';
               vars[step.saveAs] = typeof captured === 'string' ? captured : JSON.stringify(captured);
             }
             const ms = Date.now() - t0;
@@ -586,6 +595,7 @@ Commands:
               if (r.title && r.title !== prevTitle) { diff.titleChanged = { from: prevTitle || null, to: r.title }; prevTitle = String(r.title); }
               if (r.summary) diff.summary = String(r.summary).slice(0, 600);
               if (r.text) diff.text = String(r.text).slice(0, 1000);
+              if (r.content) diff.content = String(r.content).slice(0, 2000);
               if (r.markdown) diff.markdown = String(r.markdown).slice(0, 2000);
               if (r.value !== undefined) diff.value = r.value;
               if (Array.isArray(r.matches)) diff.matches = r.matches.slice(0, 15);

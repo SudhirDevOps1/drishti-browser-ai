@@ -279,7 +279,7 @@ export async function handleCompositeTool(
         activeRunTabId = resolvedParams.tabId;
       }
       if (saveAs) {
-        const captured = r.value ?? r.url ?? r.filename ?? r.text ?? r.markdown ?? r.tabId ?? '';
+        const captured = r.value ?? r.url ?? r.filename ?? r.content ?? r.text ?? r.markdown ?? r.tabId ?? '';
         vars[saveAs] = typeof captured === 'string' ? captured : JSON.stringify(captured);
       }
       if (
@@ -316,6 +316,7 @@ export async function handleCompositeTool(
         }
         if (r.summary) diff.summary = String(r.summary).slice(0, 600);
         if (r.text) diff.text = String(r.text).slice(0, 1000);
+        if (r.content) diff.content = String(r.content).slice(0, 2000);
         if (r.markdown) diff.markdown = String(r.markdown).slice(0, 2000);
         if (r.value !== undefined) diff.value = r.value;
         if (Array.isArray(r.matches)) diff.matches = r.matches.slice(0, 15);

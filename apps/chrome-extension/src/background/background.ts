@@ -3271,6 +3271,11 @@ async function waitIdle(payload: Record<string, unknown>): Promise<unknown> {
   if (!target) throw new Error('No active tab');
   const quietMs = Math.min(Math.max(Number(payload.quietMs ?? 350) || 350, 100), 3000);
   const timeoutMs = Math.min(Math.max(Number(payload.timeoutMs ?? 5000) || 5000, 300), 15000);
+  const tabMeta = await chrome.tabs.get(target).catch(() => null);
+  const curUrl = String(tabMeta?.url || '');
+  if (!curUrl || /^(about:blank|chrome:|brave:|edge:|chrome-extension:)/i.test(curUrl)) {
+    return { settled: true, waitedMs: 0, skippedRestricted: true, url: curUrl };
+  }
   const res = await chrome.scripting.executeScript({
     target: { tabId: target },
     func: async (qMs: number, maxMs: number) => {
@@ -4376,7 +4381,7 @@ async function getPageText(payload: Record<string, unknown>): Promise<unknown> {
 
 async function evaluateInPage(payload: Record<string, unknown>): Promise<unknown> {
   const target = await resolveTargetTab(payload);
-  const fnRaw = String(payload.fn || '').trim();
+  const fnRaw = String(payload.fn || payload.script || payload.expression || payload.code || '').trim();
   if (!fnRaw) throw new Error('fn is required for EVALUATE');
   const timeoutMs = Math.min(Math.max(Number(payload.timeout ?? 5000), 100), 15000);
   const argJson = payload.arg !== undefined ? JSON.stringify(payload.arg) : 'undefined';
