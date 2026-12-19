@@ -5,6 +5,7 @@
 
 ### 🚀 Features & Capabilities
 
+* **chat-streaming-history:** add real-time SSE token-by-token streaming across Gemini/OpenAI/Groq/Mistral/Cohere/Ollama, multi-thread saved Chat History (`+ New` / `History`), `fullPage: true` CDP screenshots (`captureBeyondViewport`), and `@drishti-browser-ai/*` workspace script filters
 * **chat-workspace:** add ChatGPT-grade Chat & Task workspace with 3-way `Auto | Chat | Task` lock, Drag-and-Drop files, Attach Open Tabs, `file://` & PDF Vision/Native PDF fallback, `Summarize Tab`, syntax-highlighted `MarkdownCodeView` (Copy / Download / HTML Preview), and `.md` chat export
 * **voice-tts:** add Gemini Native TTS (`synthesizeGeminiSpeech`) with `Google हिन्दी` / `chrome.tts` fallback, `speechRate` control, and hands-free Auto-Run voice loop
 * **ai-brain:** add Multi-Provider Autonomous Brain (Gemini, Groq, Mistral, Cohere, OpenAI/Custom, Ollama) with Auto-Detect Models, live Test Connection, PBKDF2 + AES-GCM encrypted Secret Vault, and Hybrid BYOK Subagent (`drishti-exec.mjs run`)

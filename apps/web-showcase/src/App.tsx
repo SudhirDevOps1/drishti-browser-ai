@@ -142,10 +142,10 @@ const FEATURES = [
   {
     icon: Sparkles,
     title: 'Autonomous Chat & Task Workspace',
-    badge: 'Auto | Chat | Task',
+    badge: 'Auto | Chat | Task · SSE',
     color: 'cyan',
-    desc: '3-way mode lock, Drag-and-Drop files, Attach Open Tabs with file:// & PDF Vision fallback, Summarize Tab, syntax-highlighted code preview, and .md export.',
-    highlight: 'Chat + CDP Automation',
+    desc: '3-way mode lock, real-time SSE streaming, Multi-Thread History, Drag-and-Drop files, Attach Open Tabs with file:// & PDF Vision fallback, fullPage CDP screenshots, and .md export.',
+    highlight: 'SSE + Multi-Thread + CDP',
   },
   {
     icon: Lock,
