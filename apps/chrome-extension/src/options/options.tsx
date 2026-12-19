@@ -48,7 +48,7 @@ You are an expert AI Browser Automation Agent empowered to inspect, navigate, an
 - Local MCP Server: <path-to-drishti-browser-ai>/apps/mcp-server/dist/index.js
 - Primary Transport: Native Messaging (com.drishti.bridge) + Named Pipe (\\\\.\\pipe\\drishti-bridge) — Zero-Token Auto-Start
 - Fallback Transport: WebSocket ws://127.0.0.1:${wsPort || '7483'}
-- Extension: Drishti Browser AI (v0.1.3) for Chrome, Brave, Edge & Chromium (Persistent CDP)
+- Extension: Drishti Browser AI (v0.1.4) for Chrome, Brave, Edge & Chromium (Persistent CDP)
 - Mode: Daily browser profile with user's real sessions, cookies & logins
 
 ## 2. MCP CONFIGURATION
@@ -458,7 +458,7 @@ export function OptionsApp() {
               <div className="flex items-center gap-2">
                 <span className="font-extrabold text-sm tracking-tight text-white">Drishti Browser AI</span>
                 <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-400 border border-blue-500/30">
-                  v0.1.3
+                  v0.1.4
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 font-medium">Native MCP Browser Gateway (Chrome, Brave, Edge)</p>
@@ -518,7 +518,7 @@ export function OptionsApp() {
             {[
               { id: 'connection', label: 'Connection & Bridge', icon: Key, badge: 'Auto' },
               { id: 'test-lab', label: 'Interactive Live Test Lab', icon: FlaskConical, badge: 'LIVE' },
-              { id: 'ai-prompt', label: 'AI Agent Auto-Connect', icon: Sparkles, badge: 'v0.1.3' },
+              { id: 'ai-prompt', label: 'AI Agent Auto-Connect', icon: Sparkles, badge: 'v0.1.4' },
               { id: 'modes', label: 'Automation Scopes', icon: Sliders },
               { id: 'security', label: 'Security & Boundaries', icon: Shield },
               { id: 'diagnostics', label: 'Telemetry & Status', icon: Activity },

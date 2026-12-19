@@ -6,7 +6,7 @@
   <img src="apps/web-showcase/public/brand/drishti-logo-dark.svg" alt="Drishti Browser AI Logo" width="280" />
 </p>
 
-<h1 align="center">Drishti Browser AI (दृष्टि) — v0.1.3</h1>
+<h1 align="center">Drishti Browser AI (दृष्टि) — v0.1.4</h1>
 
 <p align="center">
   <strong>AI Browser Vision &amp; Human Motion Platform for Google Chrome &amp; Brave via Model Context Protocol (MCP)</strong><br />
@@ -46,9 +46,9 @@ Unlike headless browser scrapers that lose your logged-in sessions or operate in
 
 ---
 
-## Actual Application Screenshots (`v0.1.3`)
+## Actual Application Screenshots (`v0.1.4`)
 
-| Drishti Control Deck (`v0.1.3` Sidepanel) | Extension Gateway (`MCP ONLINE`) |
+| Drishti Control Deck (`v0.1.4` Sidepanel) | Extension Gateway (`MCP ONLINE`) |
 |:---:|:---:|
 | ![Drishti Control Deck](apps/web-showcase/public/gallery/sidepanel-control-deck.png) | ![Drishti Gateway Popup](apps/web-showcase/public/gallery/popup-quick-status.png) |
 

@@ -71,7 +71,7 @@ Select either of the compiled output folders:
 2. In the top-right corner, turn **Developer mode** toggle **ON**.
 3. Click **Load unpacked** in the top-left toolbar.
 4. Select `<path-to-drishti-browser-ai>\extension-ready-to-install` (or `apps\chrome-extension\dist`).
-5. The extension card **"Drishti Browser AI"** (`v0.1.3`) will appear.
+5. The extension card **"Drishti Browser AI"** (`v0.1.4`) will appear.
 6. Pin the extension to your toolbar.
 
 > [!NOTE]

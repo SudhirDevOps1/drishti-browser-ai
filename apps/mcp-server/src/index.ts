@@ -12,9 +12,9 @@ function readRootVersion(): string {
     const dir = path.dirname(fileURLToPath(import.meta.url));
     const rootPkgPath = path.resolve(dir, '../../../package.json');
     const pkg = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8')) as { version?: string };
-    return pkg.version || '0.1.3';
+    return pkg.version || '0.1.4';
   } catch {
-    return '0.1.3';
+    return '0.1.4';
   }
 }
 

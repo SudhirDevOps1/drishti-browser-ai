@@ -123,7 +123,7 @@ class McpStdioClient {
     await this.request('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'drishti-benchmark', version: '1.1.0' },
+      clientInfo: { name: 'drishti-benchmark', version: '0.1.4' },
     });
     this.notify('notifications/initialized', {});
     const listRes = await this.request('tools/list', {});
@@ -259,7 +259,7 @@ async function runTaskViaMcp(mcp, task, runNum, activeTabId, schemaCacheTokens) 
 
 async function main() {
   console.log('\n' + '='.repeat(76));
-  console.log(`  DRISHTI MCP RELIABILITY BENCHMARK v0.1.3 (${RAW_WS_MODE ? 'RAW-WS' : 'MCP STDIO tools/call'})`);
+  console.log(`  DRISHTI MCP RELIABILITY BENCHMARK v0.1.4 (${RAW_WS_MODE ? 'RAW-WS' : 'MCP STDIO tools/call'})`);
   console.log('='.repeat(76));
 
   if (!TOKEN) {
@@ -361,7 +361,7 @@ async function main() {
 
   const report = {
     timestamp: new Date().toISOString(),
-    version: '0.1.3',
+    version: '0.1.4',
     transport: RAW_WS_MODE ? 'raw-ws' : 'mcp-stdio',
     runs: RUNS,
     summary: {

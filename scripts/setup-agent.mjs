@@ -80,7 +80,7 @@ description: >-
   Production-grade autonomous browser controller for the user's live Chrome and Brave browser via Drishti Browser AI (दृष्टि). Use whenever the user asks to browse websites, open URLs, search, play media, click buttons, fill forms, download generated assets (e.g. Google Flow), extract data/tables, inspect tabs, or automate web tasks. Supports both Drishti MCP tools (browser_run, browser_click, browser_wait_download) and the unified CLI runner (drishti-exec.mjs).
 ---
 
-# Drishti Browser AI — Agent Protocol (v0.1.3, 51 MCP Tools + BYOK Subagent)
+# Drishti Browser AI — Agent Protocol (v0.1.4, 51 MCP Tools + BYOK Subagent)
 
 ## 1. Transport, Health & Parity
 - **Zero-Token Native Pipe**: Connects automatically via Native Messaging (\`com.drishti.bridge\`) + Named Pipe (\`\\\\.\\pipe\\drishti-bridge\`) across Chrome, Brave, Edge, and Chromium (WebSocket \`ws://127.0.0.1:7483\` is automatic fallback).

@@ -228,7 +228,9 @@ const targets = [
       const next = text
         .replace(/(badge\/version-)\d+\.\d+\.\d+(?:--?(?:alpha|beta|rc)\.\d+)?/g, `$1${v}`)
         .replace(/(\*\*Version:\*\*\s*)[0-9A-Za-z.-]+/g, `$1${v}`)
-        .replace(/(Drishti Browser AI \(दृष्टि\) — v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?/g, `$1${v}`);
+        .replace(/(Drishti Browser AI \(दृष्टि\) — v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?/g, `$1${v}`)
+        .replace(/(Actual Application Screenshots \(`v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(`\))/g, `$1${v}$2`)
+        .replace(/(Drishti Control Deck \(`v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(`\s*Sidepanel\))/g, `$1${v}$2`);
       return next === text ? null : next;
     },
   },
@@ -303,7 +305,7 @@ const targets = [
     file: 'apps/chrome-extension/src/popup/popup.tsx',
     render: (v, p, text) => {
       const next = text
-        .replace(/(Drishti Browser AI \(v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?( PRO\))/g, `$1${v}$2`)
+        .replace(/(Drishti Browser AI \(v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?/g, `$1${v}`)
         .replace(/(>v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(<\/span>)/g, `$1${v}$2`);
       return next === text ? null : next;
     },
@@ -313,8 +315,64 @@ const targets = [
     file: 'apps/chrome-extension/src/options/options.tsx',
     render: (v, p, text) => {
       const next = text
-        .replace(/(Drishti Browser AI \(v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?( PRO\))/g, `$1${v}$2`)
-        .replace(/(PRO V)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?/g, `$1${v}`);
+        .replace(/(Drishti Browser AI \(v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?/g, `$1${v}`)
+        .replace(/(PRO V)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?/g, `$1${v}`)
+        .replace(/(badge:\s*'v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(')/g, `$1${v}$2`)
+        .replace(/(\n\s+v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(\n)/g, `$1${v}$2`);
+      return next === text ? null : next;
+    },
+  },
+  {
+    name: 'extension-repo-meta',
+    file: 'apps/chrome-extension/src/utils/repo-meta.ts',
+    render: (v, p, text) => {
+      const next = text.replace(/(export const PROJECT_VERSION = 'v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(')/g, `$1${v}$2`);
+      return next === text ? null : next;
+    },
+  },
+  {
+    name: 'local-bridge-fallback',
+    file: 'apps/local-bridge/src/index.ts',
+    render: (v, p, text) => {
+      const next = text
+        .replace(/(return pkg\.version \|\| ')\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(')/g, `$1${v}$2`)
+        .replace(/(return ')\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(')/g, `$1${v}$2`);
+      return next === text ? null : next;
+    },
+  },
+  {
+    name: 'mcp-server-fallback',
+    file: 'apps/mcp-server/src/index.ts',
+    render: (v, p, text) => {
+      const next = text
+        .replace(/(return pkg\.version \|\| ')\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(')/g, `$1${v}$2`)
+        .replace(/(return ')\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(')/g, `$1${v}$2`);
+      return next === text ? null : next;
+    },
+  },
+  {
+    name: 'docs-windows-install',
+    file: 'docs/windows-install.md',
+    render: (v, p, text) => {
+      const next = text.replace(/(\(`v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(`\))/g, `$1${v}$2`);
+      return next === text ? null : next;
+    },
+  },
+  {
+    name: 'scripts-setup-agent',
+    file: 'scripts/setup-agent.mjs',
+    render: (v, p, text) => {
+      const next = text.replace(/(Agent Protocol \(v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?/g, `$1${v}`);
+      return next === text ? null : next;
+    },
+  },
+  {
+    name: 'scripts-benchmark',
+    file: 'scripts/benchmark.mjs',
+    render: (v, p, text) => {
+      const next = text
+        .replace(/(BENCHMARK v)\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?/g, `$1${v}`)
+        .replace(/(version:\s*')\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?(')/g, `$1${v}$2`);
       return next === text ? null : next;
     },
   },

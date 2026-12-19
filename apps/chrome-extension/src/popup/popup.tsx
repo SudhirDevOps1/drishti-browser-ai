@@ -64,7 +64,7 @@ You are an expert AI Browser Automation Agent empowered to inspect, navigate, an
 - Local MCP Server: <path-to-drishti-browser-ai>/apps/mcp-server/dist/index.js
 - Primary Transport: Native Messaging (com.drishti.bridge) + Named Pipe (\\\\.\\pipe\\drishti-bridge) — Zero-Token Auto-Start
 - Fallback Transport: WebSocket ws://127.0.0.1:7483
-- Extension: Drishti Browser AI (v0.1.3) for Chrome, Brave, Edge & Chromium (Persistent CDP)
+- Extension: Drishti Browser AI (v0.1.4) for Chrome, Brave, Edge & Chromium (Persistent CDP)
 
 ## 2. MCP CONFIGURATION
 {
@@ -406,7 +406,7 @@ You are an expert AI Browser Automation Agent empowered to inspect, navigate, an
             </>
           )}
         </button>
-        <span className="font-mono text-slate-400">v0.1.3</span>
+        <span className="font-mono text-slate-400">v0.1.4</span>
       </div>
       <GitHubMetaBadge variant="compact" />
     </div>
