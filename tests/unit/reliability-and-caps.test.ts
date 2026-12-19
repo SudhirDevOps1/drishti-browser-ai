@@ -368,4 +368,20 @@ describe('Safety, PII Redaction & Audit Log', () => {
     ]);
     expect(filtered).toEqual([{ href: 'https://github.com/owner/repo', inNav: false }]);
   });
+
+  it('verifies self-learning memory, compact axtree, expect validator, and saveTo offload wiring', () => {
+    const memSrc = readFileSync(join(ROOT, 'apps/chrome-extension/src/utils/self-learning-memory.ts'), 'utf8');
+    const plannerSrc = readFileSync(join(ROOT, 'apps/chrome-extension/src/background/autonomous-planner.ts'), 'utf8');
+    const cliSrc = readFileSync(join(ROOT, 'scripts/drishti-exec.mjs'), 'utf8');
+
+    expect(memSrc).toContain('getRelevantLearnedHints');
+    expect(memSrc).toContain('recordSuccessfulMission');
+    expect(memSrc).toContain('recordFailedSelector');
+    expect(plannerSrc).toContain('learnedHints');
+    expect(bgSource).toContain('recordSuccessfulMission');
+    expect(bgSource).toContain('recordFailedSelector');
+    expect(bgSource).toContain('compactText');
+    expect(cliSrc).toContain('validationFailed');
+    expect(cliSrc).toContain('saveToPath');
+  });
 });

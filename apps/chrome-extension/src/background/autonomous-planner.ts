@@ -47,6 +47,7 @@ export interface PlannerObservation {
   tabs?: Array<{ id: number; title: string; url: string; active: boolean }>;
   history: string[];
   memory?: string[];
+  learnedHints?: string[];
   stuckHint?: string;
   screenshotDataUrl?: string;
   elements: Array<{
@@ -222,6 +223,7 @@ export function buildObservationPayload(obs: PlannerObservation): string {
     ...(obs.activeTabId ? { activeTabId: obs.activeTabId } : {}),
     ...(obs.tabs?.length ? { tabs: obs.tabs.slice(0, 10) } : {}),
     ...(obs.memory?.length ? { memory: obs.memory.slice(-12) } : {}),
+    ...(obs.learnedHints?.length ? { learnedHints: obs.learnedHints.slice(0, 4) } : {}),
     ...(obs.stuckHint ? { stuckHint: obs.stuckHint } : {}),
     recentSteps: [...olderSteps, ...latestSteps],
     elements: compactElements,

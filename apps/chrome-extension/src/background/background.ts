@@ -13,6 +13,12 @@ import {
   type ChatTurnMessage,
 } from './autonomous-planner';
 import { decryptSecret } from '../utils/secret-vault';
+import {
+  getRelevantLearnedHints,
+  recordFailedSelector,
+  recordSuccessfulMission,
+  type LearnedStepHint,
+} from '../utils/self-learning-memory';
 
 const BRIDGE_WS_URL = 'ws://127.0.0.1:7483';
 const NATIVE_HOST_NAME = 'com.drishti.bridge';
@@ -3369,6 +3375,7 @@ async function executeNaturalTask(prompt: string, mode: string, tabId?: number):
     let activeGoal = normalizedPrompt;
     pendingGoalRedirect = null;
     const stepLog: string[] = [];
+    const learnedSteps: LearnedStepHint[] = [];
     const memory: string[] = [];
     let lastSignature = '';
     let repeatCount = 0;
@@ -3437,6 +3444,7 @@ async function executeNaturalTask(prompt: string, mode: string, tabId?: number):
           } catch {}
         }
 
+        const learnedHints = await getRelevantLearnedHints(activeGoal, String(snap?.url || ''));
         const decision = await planNextAction(
           {
             provider,
@@ -3455,6 +3463,7 @@ async function executeNaturalTask(prompt: string, mode: string, tabId?: number):
             tabs,
             history: stepLog,
             memory,
+            learnedHints,
             stuckHint,
             screenshotDataUrl,
             elements: (snap?.elements || []) as any,
@@ -3481,6 +3490,7 @@ async function executeNaturalTask(prompt: string, mode: string, tabId?: number):
 
         if (decision.action === 'done') {
           stepLog.push(`done: ${decision.summary || 'Completed'}`);
+          void recordSuccessfulMission(activeGoal, String(snap?.url || ''), learnedSteps);
           await closeAllCreatedTabs().catch(() => {});
           chrome.runtime
             .sendMessage({
@@ -3707,8 +3717,23 @@ async function executeNaturalTask(prompt: string, mode: string, tabId?: number):
             currentTabId = (await resolveDefaultTabId()) || currentTabId;
           }
           stepLog.push(`${decision.action}(${targetDesc}) [COMPLETED]`);
+          learnedSteps.push({
+            action: decision.action,
+            ...(typeof decision.params.selector === 'string' && decision.params.selector
+              ? { selector: decision.params.selector }
+              : {}),
+            ...(typeof decision.params.text === 'string' && decision.params.text
+              ? { text: decision.params.text }
+              : {}),
+            ...(typeof decision.params.url === 'string' && decision.params.url
+              ? { url: decision.params.url }
+              : {}),
+          });
         } catch (stepErr) {
           const errText = stepErr instanceof Error ? stepErr.message : String(stepErr);
+          if (typeof decision.params.selector === 'string' && decision.params.selector) {
+            void recordFailedSelector(String(snap?.url || ''), decision.params.selector);
+          }
           stepLog.push(`ERROR ${decision.action}: ${errText.slice(0, 120)}`);
           stuckHint = `Previous action "${decision.action}" failed with: ${errText.slice(0, 160)}. Choose an alternative action.`;
           broadcastAction(`Step ${s} recovered from error: ${errText.slice(0, 80)}`, 'PLAN', 'error');
