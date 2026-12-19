@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   build-and-test:
@@ -20,8 +21,11 @@ jobs:
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
       - name: Sync derived version surfaces on Release Please PRs & release merges
-        if: startsWith(github.head_ref, 'release-please--') || startsWith(github.event.head_commit.message, 'chore(main): release')
-        run: pnpm version:sync
+        run: |
+          MSG="$(git log -1 --pretty=%s)"
+          if [[ "${GITHUB_HEAD_REF:-}" == release-please--* ]] || [[ "${MSG}" == "chore(main): release"* ]]; then
+            pnpm version:sync
+          fi
       - run: pnpm version:verify
       - run: pnpm -r run build
       - run: pnpm test

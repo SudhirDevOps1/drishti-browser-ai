@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 concurrency:
   group: release-please-${{ github.ref }}
@@ -70,7 +71,7 @@ jobs:
           ## 👁️ Drishti Browser AI (${TAG})
 
           > **Production Chrome/Brave MV3 Extension + Universal MCP Gateway**  
-          > Built, tested (\`28/28\` unit tests passing, \`46\` MCP tools), and packaged automatically via GitHub Actions.
+          > Built, tested (\`57/57\` unit tests passing, \`51\` MCP tools), and packaged automatically via GitHub Actions.
 
           ---
 
