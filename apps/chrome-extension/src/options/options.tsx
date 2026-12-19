@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GitHubMetaBadge } from '../components/GitHubMetaBadge';
+import { AboutLicensePanel } from '../components/AboutLicensePanel';
 import {
   Key,
   Shield,
@@ -36,7 +37,7 @@ import { exportReplayToWebM } from '../utils/replay-exporter';
 import '../styles.css';
 import { encryptSecret } from '../utils/secret-vault';
 
-type SettingsTab = 'connection' | 'test-lab' | 'ai-prompt' | 'modes' | 'security' | 'diagnostics';
+type SettingsTab = 'connection' | 'test-lab' | 'ai-prompt' | 'modes' | 'security' | 'diagnostics' | 'about';
 
 function buildSystemPrompt(wsPort: string): string {
   return `<SYSTEM_INSTRUCTION>
@@ -520,6 +521,7 @@ export function OptionsApp() {
               { id: 'modes', label: 'Automation Scopes', icon: Sliders },
               { id: 'security', label: 'Security & Boundaries', icon: Shield },
               { id: 'diagnostics', label: 'Telemetry & Status', icon: Activity },
+              { id: 'about', label: 'About & License', icon: Info, badge: 'MIT' },
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -1711,6 +1713,8 @@ export function OptionsApp() {
                 </div>
               </div>
             )}
+
+            {activeTab === 'about' && <AboutLicensePanel />}
           </section>
         </div>
       </main>

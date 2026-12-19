@@ -4,6 +4,11 @@ export const GITHUB_REPO_URL = 'https://github.com/SudhirDevOps1/drishti-browser
 export const GITHUB_DEV_URL = 'https://github.com/SudhirDevOps1';
 export const GITHUB_DEV_HANDLE = '@SudhirDevOps1';
 export const GITHUB_ISSUES_URL = 'https://github.com/SudhirDevOps1/drishti-browser-ai/issues';
+export const GITHUB_RELEASES_URL = 'https://github.com/SudhirDevOps1/drishti-browser-ai/releases';
+export const GITHUB_LICENSE_URL = 'https://github.com/SudhirDevOps1/drishti-browser-ai/blob/main/LICENSE';
+export const PROJECT_WEBSITE_URL = 'https://sudhirdevops1.github.io/drishti-browser-ai/';
+export const PROJECT_LICENSE_NAME = 'MIT License';
+export const PROJECT_VERSION = 'v0.1.3';
 export const GITHUB_STARS_API = 'https://api.github.com/repos/SudhirDevOps1/drishti-browser-ai';
 
 const STARS_CACHE_KEY = 'drishtiGitHubStarsCache';
