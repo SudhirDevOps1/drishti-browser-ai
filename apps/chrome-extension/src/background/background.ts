@@ -1270,6 +1270,7 @@ let lastCaptureAt = 0;
 async function takeScreenshot(payload: Record<string, unknown>): Promise<unknown> {
   const format = (payload.format as 'png' | 'jpeg') || 'png';
   const quality = (payload.quality as number) || 90;
+  const fullPage = payload.fullPage === true;
 
   let windowId = payload.windowId as number | undefined;
   if (!windowId && payload.tabId) {
@@ -1287,6 +1288,35 @@ async function takeScreenshot(payload: Record<string, unknown>): Promise<unknown
 
   await prevMutex;
   try {
+    if (fullPage) {
+      try {
+        const targetTabId =
+          (payload.tabId as number | undefined) ||
+          (await resolveDefaultTabId()) ||
+          (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+        if (targetTabId) {
+          let fullShotTimer: ReturnType<typeof setTimeout> | null = null;
+          const cdpFullShot = (await Promise.race([
+            cdpSession.sendCommand<{ data?: string }>(targetTabId, 'Page.captureScreenshot', {
+              format: format === 'jpeg' ? 'jpeg' : 'png',
+              ...(format === 'jpeg' ? { quality } : {}),
+              captureBeyondViewport: true,
+            }),
+            new Promise<null>((resolve) => {
+              fullShotTimer = setTimeout(() => resolve(null), 6000);
+            }),
+          ]).finally(() => {
+            if (fullShotTimer !== null) clearTimeout(fullShotTimer);
+          })) as { data?: string } | null;
+          if (cdpFullShot?.data) {
+            return { base64: cdpFullShot.data, format, size: cdpFullShot.data.length, fullPage: true };
+          }
+        }
+      } catch {
+        // Fall through to visible viewport capture
+      }
+    }
+
     const elapsed = Date.now() - lastCaptureAt;
     if (lastCaptureAt > 0 && elapsed < 550) {
       await new Promise((r) => setTimeout(r, 550 - elapsed));
@@ -3759,6 +3789,160 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 });
 
+async function collectChatTabContexts(
+  tabIds: number[],
+  provider: LlmProvider
+): Promise<{
+  tabContexts: Array<{ title: string; url: string; content: string }>;
+  extraAttachments: ChatAttachmentInput[];
+}> {
+  const tabContexts: Array<{ title: string; url: string; content: string }> = [];
+  const extraAttachments: ChatAttachmentInput[] = [];
+  for (const tid of tabIds.slice(0, 4)) {
+    try {
+      const tabMeta = await chrome.tabs.get(tid);
+      const url = String(tabMeta?.url || '');
+      const title = String(tabMeta?.title || url || `Tab ${tid}`);
+      if (/^(chrome|chrome-extension|brave|edge|about):/i.test(url)) {
+        tabContexts.push({ title, url, content: '(Internal browser page — content restricted)' });
+        continue;
+      }
+      let content = '';
+      let readError = '';
+      try {
+        const readRes = (await readPage({ tabId: tid, maxChars: 8000 })) as { content?: string; text?: string };
+        content = String(readRes?.content || readRes?.text || '').trim().slice(0, 8000);
+      } catch (err) {
+        readError = err instanceof Error ? err.message : String(err);
+      }
+
+      if (content.length >= 40) {
+        tabContexts.push({ title, url, content });
+        continue;
+      }
+
+      let attachedPdf = false;
+      if (provider === 'gemini' && /\.pdf(\?|#|$)/i.test(url)) {
+        try {
+          const pdfResp = await fetch(url);
+          if (pdfResp.ok) {
+            const buf = await pdfResp.arrayBuffer();
+            if (buf.byteLength > 0 && buf.byteLength <= 4 * 1024 * 1024) {
+              const bytes = new Uint8Array(buf);
+              let bin = '';
+              for (let i = 0; i < bytes.length; i += 0x8000) {
+                bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+              }
+              extraAttachments.push({
+                name: title || 'document.pdf',
+                mimeType: 'application/pdf',
+                dataUrl: `data:application/pdf;base64,${btoa(bin)}`,
+              });
+              attachedPdf = true;
+            }
+          }
+        } catch {
+          // file:// fetch blocked if "Allow access to file URLs" is off
+        }
+      }
+
+      let attachedScreenshot = false;
+      if (!attachedPdf && typeof tabMeta.windowId === 'number') {
+        try {
+          let prevActiveId: number | undefined;
+          if (!tabMeta.active) {
+            const [curActive] = await chrome.tabs.query({ windowId: tabMeta.windowId, active: true });
+            prevActiveId = curActive?.id;
+            await chrome.tabs.update(tid, { active: true });
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          const shotUrl = await chrome.tabs.captureVisibleTab(tabMeta.windowId, { format: 'jpeg', quality: 85 });
+          if (prevActiveId !== undefined && prevActiveId !== tid) {
+            await chrome.tabs.update(prevActiveId, { active: true }).catch(() => {});
+          }
+          if (shotUrl && shotUrl.startsWith('data:image/')) {
+            extraAttachments.push({
+              name: `${title || 'tab'}-viewport.jpg`,
+              mimeType: 'image/jpeg',
+              dataUrl: shotUrl,
+            });
+            attachedScreenshot = true;
+          }
+        } catch {
+          // Screenshot capture failed
+        }
+      }
+
+      const fallbackNote = attachedPdf
+        ? '(PDF document attached directly — read its full contents from the attached PDF.)'
+        : attachedScreenshot
+          ? '(DOM text unavailable for this PDF/local file — a visual screenshot of the open tab is attached. Read and explain its contents from the attached image.)'
+          : `(Could not extract DOM text${readError ? `: ${readError}` : ''}. If this is a local file:// URL, enable "Allow access to file URLs" in chrome://extensions or drag-and-drop the file directly into chat.)`;
+
+      tabContexts.push({
+        title,
+        url,
+        content: content ? `${content}\n\n${fallbackNote}` : fallbackNote,
+      });
+    } catch {}
+  }
+  return { tabContexts, extraAttachments };
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'drishti-chat-stream') return;
+  let disconnected = false;
+  port.onDisconnect.addListener(() => {
+    disconnected = true;
+  });
+  port.onMessage.addListener(async (msg: { type?: string; messages?: unknown; attachments?: unknown; tabIds?: unknown }) => {
+    if (msg?.type !== 'CHAT_TURN_STREAM') return;
+    try {
+      const llmCfg = await chrome.storage.local.get(['llmProvider', 'llmApiKeyEnc', 'llmApiKey', 'llmModel', 'llmBaseUrl']);
+      const provider = String(llmCfg.llmProvider || 'mcp') as LlmProvider;
+      const apiKey = await decryptSecret(String(llmCfg.llmApiKeyEnc || llmCfg.llmApiKey || ''));
+      const tabIds = Array.isArray(msg.tabIds) ? (msg.tabIds as number[]) : [];
+      const { tabContexts, extraAttachments } = await collectChatTabContexts(tabIds, provider);
+      const userAttachments = (Array.isArray(msg.attachments) ? msg.attachments : []) as ChatAttachmentInput[];
+      let lastPostAt = 0;
+      const chatRes = await runChatTurn(
+        {
+          provider,
+          apiKey: apiKey || undefined,
+          model: llmCfg.llmModel ? String(llmCfg.llmModel) : undefined,
+          baseUrl: llmCfg.llmBaseUrl ? String(llmCfg.llmBaseUrl) : undefined,
+        },
+        {
+          messages: (Array.isArray(msg.messages) ? msg.messages : []) as ChatTurnMessage[],
+          attachments: [...userAttachments, ...extraAttachments],
+          tabContexts,
+          onChunk: (_delta, accumulated) => {
+            if (disconnected) return;
+            const now = Date.now();
+            if (now - lastPostAt >= 45) {
+              lastPostAt = now;
+              try {
+                port.postMessage({ type: 'CHUNK', text: accumulated });
+              } catch {
+                disconnected = true;
+              }
+            }
+          },
+        }
+      );
+      if (!disconnected) {
+        port.postMessage({ type: 'DONE', reply: chatRes.reply, usage: chatRes.usage });
+      }
+    } catch (err) {
+      if (!disconnected) {
+        try {
+          port.postMessage({ type: 'ERROR', error: err instanceof Error ? err.message : String(err) });
+        } catch {}
+      }
+    }
+  });
+});
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'GET_STATUS') {
     sendResponse({
@@ -3801,99 +3985,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const provider = String(llmCfg.llmProvider || 'mcp') as LlmProvider;
       const apiKey = await decryptSecret(String(llmCfg.llmApiKeyEnc || llmCfg.llmApiKey || ''));
       const tabIds = Array.isArray(msg.tabIds) ? (msg.tabIds as number[]) : [];
-      const tabContexts: Array<{ title: string; url: string; content: string }> = [];
-      const extraAttachments: ChatAttachmentInput[] = [];
-      for (const tid of tabIds.slice(0, 4)) {
-        try {
-          const tabMeta = await chrome.tabs.get(tid);
-          const url = String(tabMeta?.url || '');
-          const title = String(tabMeta?.title || url || `Tab ${tid}`);
-          if (/^(chrome|chrome-extension|brave|edge|about):/i.test(url)) {
-            tabContexts.push({ title, url, content: '(Internal browser page — content restricted)' });
-            continue;
-          }
-          let content = '';
-          let readError = '';
-          try {
-            const readRes = (await readPage({ tabId: tid, maxChars: 8000 })) as { content?: string; text?: string };
-            content = String(readRes?.content || readRes?.text || '').trim().slice(0, 8000);
-          } catch (err) {
-            readError = err instanceof Error ? err.message : String(err);
-          }
-
-          if (content.length >= 40) {
-            tabContexts.push({ title, url, content });
-            continue;
-          }
-
-          // Fallback for PDFs (Chrome built-in PDF viewer has empty DOM text) and local file:// tabs:
-          // 1) Try fetching raw PDF bytes for Gemini native PDF understanding (works for https:// or when "Allow access to file URLs" is enabled)
-          let attachedPdf = false;
-          if (provider === 'gemini' && /\.pdf(\?|#|$)/i.test(url)) {
-            try {
-              const pdfResp = await fetch(url);
-              if (pdfResp.ok) {
-                const buf = await pdfResp.arrayBuffer();
-                if (buf.byteLength > 0 && buf.byteLength <= 4 * 1024 * 1024) {
-                  const bytes = new Uint8Array(buf);
-                  let bin = '';
-                  for (let i = 0; i < bytes.length; i += 0x8000) {
-                    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-                  }
-                  extraAttachments.push({
-                    name: title || 'document.pdf',
-                    mimeType: 'application/pdf',
-                    dataUrl: `data:application/pdf;base64,${btoa(bin)}`,
-                  });
-                  attachedPdf = true;
-                }
-              }
-            } catch {
-              // file:// fetch blocked if "Allow access to file URLs" is off — fall through to visual screenshot
-            }
-          }
-
-          // 2) Visual viewport screenshot fallback (works even on file:// PDFs without DOM/file-scheme access!)
-          let attachedScreenshot = false;
-          if (!attachedPdf && typeof tabMeta.windowId === 'number') {
-            try {
-              let prevActiveId: number | undefined;
-              if (!tabMeta.active) {
-                const [curActive] = await chrome.tabs.query({ windowId: tabMeta.windowId, active: true });
-                prevActiveId = curActive?.id;
-                await chrome.tabs.update(tid, { active: true });
-                await new Promise((r) => setTimeout(r, 150));
-              }
-              const shotUrl = await chrome.tabs.captureVisibleTab(tabMeta.windowId, { format: 'jpeg', quality: 85 });
-              if (prevActiveId !== undefined && prevActiveId !== tid) {
-                await chrome.tabs.update(prevActiveId, { active: true }).catch(() => {});
-              }
-              if (shotUrl && shotUrl.startsWith('data:image/')) {
-                extraAttachments.push({
-                  name: `${title || 'tab'}-viewport.jpg`,
-                  mimeType: 'image/jpeg',
-                  dataUrl: shotUrl,
-                });
-                attachedScreenshot = true;
-              }
-            } catch {
-              // Screenshot capture failed
-            }
-          }
-
-          const fallbackNote = attachedPdf
-            ? '(PDF document attached directly — read its full contents from the attached PDF.)'
-            : attachedScreenshot
-              ? '(DOM text unavailable for this PDF/local file — a visual screenshot of the open tab is attached. Read and explain its contents from the attached image.)'
-              : `(Could not extract DOM text${readError ? `: ${readError}` : ''}. If this is a local file:// URL, enable "Allow access to file URLs" in chrome://extensions or drag-and-drop the file directly into chat.)`;
-
-          tabContexts.push({
-            title,
-            url,
-            content: content ? `${content}\n\n${fallbackNote}` : fallbackNote,
-          });
-        } catch {}
-      }
+      const { tabContexts, extraAttachments } = await collectChatTabContexts(tabIds, provider);
       const userAttachments = (Array.isArray(msg.attachments) ? msg.attachments : []) as ChatAttachmentInput[];
       const chatRes = await runChatTurn(
         {

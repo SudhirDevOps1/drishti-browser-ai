@@ -237,11 +237,33 @@ export function SidePanelApp() {
     voicePrefsRef.current = { voiceReplyEnabled, voiceLang, autoRunVoice, speechRate, isSpeaking, isListening };
   }, [voiceReplyEnabled, voiceLang, autoRunVoice, speechRate, isSpeaking, isListening]);
 
+  interface ChatThreadSummary {
+    id: string;
+    title: string;
+    updatedAt: number;
+    messages: typeof chatMessages;
+  }
+  const [chatThreads, setChatThreads] = useState<ChatThreadSummary[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => `t-${Date.now().toString(36)}`);
+  const [showThreadList, setShowThreadList] = useState<boolean>(false);
+
   useEffect(() => {
     if (chatMessages.length > 0) {
-      chrome.storage.local.set({ drishtiChatHistory: chatMessages.slice(-20) }).catch(() => {});
+      const sliced = chatMessages.slice(-20);
+      const firstUser = sliced.find((m) => m.role === 'user')?.content || 'Chat Session';
+      const threadTitle = firstUser.replace(/\s+/g, ' ').trim().slice(0, 36) || 'Chat Session';
+      setChatThreads((prev) => {
+        const next = [
+          { id: activeThreadId, title: threadTitle, updatedAt: Date.now(), messages: sliced },
+          ...prev.filter((t) => t.id !== activeThreadId),
+        ].slice(0, 12);
+        chrome.storage.local
+          .set({ drishtiChatHistory: sliced, drishtiChatThreads: next, drishtiActiveThreadId: activeThreadId })
+          .catch(() => {});
+        return next;
+      });
     }
-  }, [chatMessages]);
+  }, [chatMessages, activeThreadId]);
 
   // Custom Saved Macros state
   const [customMacros, setCustomMacros] = useState<CustomMacroItem[]>([]);
@@ -482,6 +504,8 @@ export function SidePanelApp() {
         'intentMode',
         'activeWorkspaceTab',
         'drishtiChatHistory',
+        'drishtiChatThreads',
+        'drishtiActiveThreadId',
       ],
       (res) => {
         if (res.llmGuidanceMode === 'show' || res.llmGuidanceMode === 'do') {
@@ -500,6 +524,12 @@ export function SidePanelApp() {
           }
         } else if (res.activeWorkspaceTab === 'chat' || res.activeWorkspaceTab === 'task') {
           setActiveWorkspaceTab(res.activeWorkspaceTab);
+        }
+        if (Array.isArray(res.drishtiChatThreads)) {
+          setChatThreads(res.drishtiChatThreads.slice(0, 12));
+        }
+        if (typeof res.drishtiActiveThreadId === 'string' && res.drishtiActiveThreadId) {
+          setActiveThreadId(res.drishtiActiveThreadId);
         }
         if (Array.isArray(res.drishtiChatHistory)) {
           setChatMessages(res.drishtiChatHistory.slice(-20));
@@ -735,32 +765,42 @@ export function SidePanelApp() {
       setAttachedTabIds([]);
       setShowTabPicker(false);
 
-      chrome.runtime.sendMessage(
+      const streamMsgId = `a-${Date.now().toString(36)}`;
+      setChatMessages((prev) => [
+        ...prev,
         {
-          type: 'CHAT_TURN',
-          messages: nextHistory,
-          attachments: filesSnapshot.map(({ name, mimeType, textContent, dataUrl }) => ({
-            name,
-            mimeType,
-            textContent,
-            dataUrl,
-          })),
-          tabIds: tabsSnapshot,
+          id: streamMsgId,
+          role: 'assistant',
+          content: '...',
         },
-        (res) => {
-          setIsRunning(false);
-          if (res?.ok && res.reply) {
-            setChatMessages((prev) => [
-              ...prev,
-              {
-                id: `a-${Date.now().toString(36)}`,
-                role: 'assistant',
-                content: String(res.reply),
-                tokens: res.usage,
-              },
-            ]);
-            if (voicePrefsRef.current.voiceReplyEnabled) {
-              void speakNaturalReply(String(res.reply), voicePrefsRef.current.voiceLang, {
+      ]);
+
+      let settled = false;
+      const port = chrome.runtime.connect({ name: 'drishti-chat-stream' });
+      port.onMessage.addListener(
+        (ev: { type?: string; text?: string; reply?: string; usage?: { promptTokens: number; completionTokens: number; totalTokens: number }; error?: string }) => {
+          if (ev.type === 'CHUNK' && typeof ev.text === 'string') {
+            setChatMessages((prev) =>
+              prev.map((m) => (m.id === streamMsgId ? { ...m, content: ev.text || '...' } : m))
+            );
+            return;
+          }
+          if (ev.type === 'DONE') {
+            settled = true;
+            setIsRunning(false);
+            const finalReply = String(ev.reply || '');
+            setChatMessages((prev) =>
+              prev.map((m) =>
+                m.id === streamMsgId
+                  ? { ...m, content: finalReply || '(Empty response)', tokens: ev.usage }
+                  : m
+              )
+            );
+            try {
+              port.disconnect();
+            } catch {}
+            if (finalReply && voicePrefsRef.current.voiceReplyEnabled) {
+              void speakNaturalReply(finalReply, voicePrefsRef.current.voiceLang, {
                 rate: voicePrefsRef.current.speechRate,
                 onStart: () => setIsSpeaking(true),
                 onEnd: () => {
@@ -771,11 +811,35 @@ export function SidePanelApp() {
                 },
               });
             }
-          } else {
-            setDispatchBanner({ text: res?.error || 'Chat failed', tone: 'error' });
+            return;
+          }
+          if (ev.type === 'ERROR') {
+            settled = true;
+            setIsRunning(false);
+            setChatMessages((prev) => prev.filter((m) => m.id !== streamMsgId));
+            setDispatchBanner({ text: ev.error || 'Chat failed', tone: 'error' });
+            try {
+              port.disconnect();
+            } catch {}
           }
         }
       );
+      port.onDisconnect.addListener(() => {
+        if (!settled) {
+          setIsRunning(false);
+        }
+      });
+      port.postMessage({
+        type: 'CHAT_TURN_STREAM',
+        messages: nextHistory,
+        attachments: filesSnapshot.map(({ name, mimeType, textContent, dataUrl }) => ({
+          name,
+          mimeType,
+          textContent,
+          dataUrl,
+        })),
+        tabIds: tabsSnapshot,
+      });
       return;
     }
 
@@ -1553,7 +1617,7 @@ export function SidePanelApp() {
             </div>
           )}
 
-          {activeWorkspaceTab === 'chat' && chatMessages.length > 0 && (
+          {activeWorkspaceTab === 'chat' && (chatMessages.length > 0 || chatThreads.length > 0) && (
             <div className="p-2.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2.5">
               <div className="flex items-center justify-between text-[10px] text-slate-400 font-bold uppercase tracking-wider">
                 <span>AI Chat &amp; Code Thread ({chatMessages.length})</span>
@@ -1561,37 +1625,108 @@ export function SidePanelApp() {
                   <button
                     type="button"
                     onClick={() => {
-                      const md = chatMessages
-                        .map((m) => `### ${m.role === 'user' ? 'You' : 'Drishti AI'}\n\n${m.content}`)
-                        .join('\n\n---\n\n');
-                      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = `drishti-chat-${Date.now().toString(36)}.md`;
-                      a.click();
-                      setTimeout(() => URL.revokeObjectURL(url), 4000);
-                    }}
-                    className="text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
-                    title="Export full chat as Markdown"
-                  >
-                    <Download className="w-3 h-3" />
-                    Export
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
                       stopSpeaking();
                       setIsSpeaking(false);
+                      setActiveThreadId(`t-${Date.now().toString(36)}`);
                       setChatMessages([]);
                       chrome.storage.local.remove('drishtiChatHistory').catch(() => {});
                     }}
-                    className="text-slate-500 hover:text-rose-400"
+                    className="text-emerald-400 hover:text-emerald-300"
+                    title="Start a new chat thread (saves current thread in History)"
                   >
-                    Clear Chat
+                    + New
                   </button>
+                  {chatThreads.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowThreadList((v) => !v)}
+                      className="text-indigo-400 hover:text-indigo-300"
+                      title="Switch between saved chat threads"
+                    >
+                      History ({chatThreads.length})
+                    </button>
+                  )}
+                  {chatMessages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const md = chatMessages
+                          .map((m) => `### ${m.role === 'user' ? 'You' : 'Drishti AI'}\n\n${m.content}`)
+                          .join('\n\n---\n\n');
+                        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `drishti-chat-${Date.now().toString(36)}.md`;
+                        a.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 4000);
+                      }}
+                      className="text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+                      title="Export full chat as Markdown"
+                    >
+                      <Download className="w-3 h-3" />
+                      Export
+                    </button>
+                  )}
+                  {chatMessages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopSpeaking();
+                        setIsSpeaking(false);
+                        setChatMessages([]);
+                        setChatThreads((prev) => {
+                          const next = prev.filter((t) => t.id !== activeThreadId);
+                          chrome.storage.local.set({ drishtiChatThreads: next }).catch(() => {});
+                          return next;
+                        });
+                        chrome.storage.local.remove('drishtiChatHistory').catch(() => {});
+                      }}
+                      className="text-slate-500 hover:text-rose-400"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
               </div>
+              {showThreadList && chatThreads.length > 0 && (
+                <div className="p-2 rounded-lg bg-slate-900/80 border border-slate-800 space-y-1 max-h-32 overflow-y-auto">
+                  {chatThreads.map((th) => (
+                    <div key={th.id} className="flex items-center justify-between gap-2 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveThreadId(th.id);
+                          setChatMessages(th.messages);
+                          setShowThreadList(false);
+                          chrome.storage.local.set({ drishtiChatHistory: th.messages, drishtiActiveThreadId: th.id }).catch(() => {});
+                        }}
+                        className={`flex-1 text-left truncate px-2 py-1 rounded ${
+                          th.id === activeThreadId
+                            ? 'bg-cyan-950/60 text-cyan-200 border border-cyan-500/30'
+                            : 'text-slate-300 hover:bg-slate-800/70'
+                        }`}
+                      >
+                        {th.title} ({th.messages.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChatThreads((prev) => {
+                            const next = prev.filter((x) => x.id !== th.id);
+                            chrome.storage.local.set({ drishtiChatThreads: next }).catch(() => {});
+                            return next;
+                          });
+                        }}
+                        className="text-slate-500 hover:text-rose-400 px-1"
+                        title="Delete thread"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
                 {chatMessages.map((m) => (
                   <div

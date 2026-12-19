@@ -476,12 +476,39 @@ const CHAT_SYSTEM_PROMPT = `You are Drishti AI Workspace Assistant — a helpful
 - When writing code (HTML, CSS, JS, TS, Python, etc.), always wrap code in fenced markdown blocks with the language tag (e.g. \`\`\`html ... \`\`\`) so the user gets syntax highlighting, copy, download, and live HTML preview.
 - When tabs or files are attached, analyze their provided contents directly and concisely.`;
 
+async function readSseJsonLines(resp: Response, onJson: (obj: Record<string, unknown>) => void): Promise<void> {
+  const reader = resp.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? '';
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const jsonStr = line.startsWith('data:') ? line.slice(5).trim() : line;
+      if (!jsonStr || jsonStr === '[DONE]') continue;
+      try {
+        const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+        onJson(parsed);
+      } catch {
+        // Ignore partial/keepalive SSE lines
+      }
+    }
+  }
+}
+
 export async function runChatTurn(
   config: LlmConfig,
   input: {
     messages: ChatTurnMessage[];
     attachments?: ChatAttachmentInput[];
     tabContexts?: Array<{ title: string; url: string; content: string }>;
+    onChunk?: (delta: string, accumulated: string) => void;
   }
 ): Promise<{ reply: string; usage: ChatTokenUsage }> {
   const contextBlocks: string[] = [];
@@ -526,7 +553,10 @@ export async function runChatTurn(
       }
       return { role: m.role === 'assistant' ? 'model' : 'user', parts };
     });
-    const resp = await fetchWithRetry(`${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`, {
+    const endpoint = input.onChunk
+      ? `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(config.apiKey)}`
+      : `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
+    const resp = await fetchWithRetry(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -536,6 +566,26 @@ export async function runChatTurn(
       }),
     });
     if (!resp.ok) throw new Error(redactSecrets(`Gemini error ${resp.status}: ${await resp.text()}`));
+    if (input.onChunk && resp.body) {
+      let reply = '';
+      let pt = fallbackPromptTok;
+      let ct = 0;
+      let tt = 0;
+      await readSseJsonLines(resp, (chunk) => {
+        const candidates = chunk.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
+        const delta = candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        if (delta) {
+          reply += delta;
+          input.onChunk?.(delta, reply);
+        }
+        const meta = chunk.usageMetadata as { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number } | undefined;
+        if (meta?.promptTokenCount) pt = meta.promptTokenCount;
+        if (meta?.candidatesTokenCount) ct = meta.candidatesTokenCount;
+        if (meta?.totalTokenCount) tt = meta.totalTokenCount;
+      });
+      const finalCt = ct || estimateTokens(reply);
+      return { reply, usage: { promptTokens: pt, completionTokens: finalCt, totalTokens: tt || pt + finalCt } };
+    }
     const data = (await resp.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
@@ -561,16 +611,38 @@ export async function runChatTurn(
       }
       return { role: m.role, content: m.content };
     });
+    const useStream = Boolean(input.onChunk);
     const resp = await fetchWithRetry(`${base}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
       body: JSON.stringify({
         model,
         temperature: 0.3,
+        stream: useStream,
         messages: [{ role: 'system', content: CHAT_SYSTEM_PROMPT }, ...formattedMsgs],
       }),
     });
     if (!resp.ok) throw new Error(redactSecrets(`${config.provider} error ${resp.status}: ${await resp.text()}`));
+    if (useStream && resp.body) {
+      let reply = '';
+      let pt = fallbackPromptTok;
+      let ct = 0;
+      let tt = 0;
+      await readSseJsonLines(resp, (chunk) => {
+        const choices = chunk.choices as Array<{ delta?: { content?: string } }> | undefined;
+        const delta = choices?.[0]?.delta?.content || '';
+        if (delta) {
+          reply += delta;
+          input.onChunk?.(delta, reply);
+        }
+        const usage = chunk.usage as { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined;
+        if (usage?.prompt_tokens) pt = usage.prompt_tokens;
+        if (usage?.completion_tokens) ct = usage.completion_tokens;
+        if (usage?.total_tokens) tt = usage.total_tokens;
+      });
+      const finalCt = ct || estimateTokens(reply);
+      return { reply, usage: { promptTokens: pt, completionTokens: finalCt, totalTokens: tt || pt + finalCt } };
+    }
     const data = (await resp.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
@@ -593,12 +665,30 @@ export async function runChatTurn(
       }
       return { role: m.role, content: m.content };
     });
+    const useStream = Boolean(input.onChunk);
     const resp = await fetch(`${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, stream: false, messages: [{ role: 'system', content: CHAT_SYSTEM_PROMPT }, ...formattedMsgs] }),
+      body: JSON.stringify({ model, stream: useStream, messages: [{ role: 'system', content: CHAT_SYSTEM_PROMPT }, ...formattedMsgs] }),
     });
     if (!resp.ok) throw new Error(redactSecrets(`Ollama error ${resp.status}: ${await resp.text()}`));
+    if (useStream && resp.body) {
+      let reply = '';
+      let pt = fallbackPromptTok;
+      let ct = 0;
+      await readSseJsonLines(resp, (chunk) => {
+        const msgObj = chunk.message as { content?: string } | undefined;
+        const delta = msgObj?.content || '';
+        if (delta) {
+          reply += delta;
+          input.onChunk?.(delta, reply);
+        }
+        if (typeof chunk.prompt_eval_count === 'number') pt = chunk.prompt_eval_count;
+        if (typeof chunk.eval_count === 'number') ct = chunk.eval_count;
+      });
+      const finalCt = ct || estimateTokens(reply);
+      return { reply, usage: { promptTokens: pt, completionTokens: finalCt, totalTokens: pt + finalCt } };
+    }
     const data = (await resp.json()) as { message?: { content?: string }; prompt_eval_count?: number; eval_count?: number };
     const reply = data?.message?.content || '';
     const pt = data?.prompt_eval_count || fallbackPromptTok;

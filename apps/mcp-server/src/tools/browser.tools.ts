@@ -38,6 +38,7 @@ const BrowserScreenshotSchema = z.object({
   quality: z.number().int().min(1).max(100).optional().describe('JPEG quality (1-100). Ignored for PNG.'),
   path: z.string().optional().describe('Optional file path to save the PNG/JPEG screenshot to disk.'),
   inline: z.boolean().optional().describe('Include inline base64 image block even when path is provided. Default: false when path is set.'),
+  fullPage: z.boolean().optional().describe('Capture full scrollable page via CDP Page.captureScreenshot (captureBeyondViewport: true).'),
 });
 
 const BrowserPrintPdfSchema = z.object({
