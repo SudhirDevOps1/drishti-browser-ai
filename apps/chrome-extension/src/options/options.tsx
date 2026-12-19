@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GitHubMetaBadge } from '../components/GitHubMetaBadge';
 import { AboutLicensePanel } from '../components/AboutLicensePanel';
+import { LearningMemoryCard } from '../components/LearningMemoryCard';
 import {
   Key,
   Shield,
@@ -1510,6 +1511,7 @@ export function OptionsApp() {
             {/* Tab 4: Diagnostics, Video Replay & Permanent Impact Telemetry */}
             {activeTab === 'diagnostics' && (
               <div className="space-y-6 animate-in fade-in duration-200">
+                <LearningMemoryCard />
                 {/* Permanent Lifetime Impact Cards (Never Auto-Deleted) */}
                 <div className="card-linear rounded-2xl p-6 space-y-5">
                   <div className="border-b border-slate-800/80 pb-4 flex flex-wrap items-center justify-between gap-2">
