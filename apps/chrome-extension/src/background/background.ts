@@ -5025,6 +5025,8 @@ async function waitDownload(payload: Record<string, unknown>): Promise<unknown> 
   });
 }
 
+const axEnabledTabs = new Set<number>();
+
 async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
   const tabId = payload.tabId as number | undefined;
   const target =
@@ -5033,9 +5035,13 @@ async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
     (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
   if (!target) throw new Error('No active tab');
   const maxNodes = Math.min(Math.max(Number(payload.maxNodes ?? 120) || 120, 10), 300);
-  const depth = Math.min(Math.max(Number(payload.depth ?? 6) || 6, 2), 12);
+  const depth = Math.min(Math.max(Number(payload.depth ?? 12) || 12, 2), 24);
+  const compact = payload.compact === true;
 
-  await cdpSession.sendCommand(target, 'Accessibility.enable', {});
+  if (!axEnabledTabs.has(target)) {
+    await cdpSession.sendCommand(target, 'Accessibility.enable', {});
+    axEnabledTabs.add(target);
+  }
   let res: {
     nodes?: Array<{
       ignored?: boolean;
@@ -5047,8 +5053,11 @@ async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
   };
   try {
     res = (await cdpSession.sendCommand(target, 'Accessibility.getFullAXTree', { depth })) as typeof res;
-  } finally {
-    await cdpSession.sendCommand(target, 'Accessibility.disable', {}).catch(() => {});
+  } catch {
+    axEnabledTabs.delete(target);
+    await cdpSession.sendCommand(target, 'Accessibility.enable', {});
+    axEnabledTabs.add(target);
+    res = (await cdpSession.sendCommand(target, 'Accessibility.getFullAXTree', { depth })) as typeof res;
   }
 
   const KEEP_ROLES = new Set([
@@ -5078,7 +5087,18 @@ async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
     nodes.push(item);
   }
   const tab = await chrome.tabs.get(target).catch(() => null);
-  return { url: tab?.url || '', title: tab?.title || '', nodeCount: nodes.length, nodes };
+  if (compact) {
+    const compactText = nodes
+      .map(
+        (n) =>
+          `${n.ref} [${n.role}] "${n.name}"${n.value ? ` = "${n.value}"` : ''}${
+            n.backendNodeId ? ` #${n.backendNodeId}` : ''
+          }`
+      )
+      .join('\n');
+    return { url: tab?.url || '', title: tab?.title || '', nodeCount: nodes.length, depth, compactText };
+  }
+  return { url: tab?.url || '', title: tab?.title || '', nodeCount: nodes.length, depth, nodes };
 }
 
 async function webmcpDiscover(payload: Record<string, unknown>): Promise<unknown> {

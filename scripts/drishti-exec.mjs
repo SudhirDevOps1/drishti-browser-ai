@@ -562,8 +562,9 @@ Commands:
             if (parsed.stopOnError !== false) break;
             continue;
           }
-          const { action: _a, params: rawParams, saveAs: _s, ...rest } = step;
+          const { action: _a, params: rawParams, saveAs: _s, saveTo: rawSaveTo, expect: stepExpect, ...rest } = step;
           const params = interpolate({ ...rest, ...(rawParams || {}) });
+          const saveToPath = typeof rawSaveTo === 'string' && rawSaveTo.trim() ? interpolate(rawSaveTo.trim()) : '';
           if (!params.tabId && activeBatchTabId) params.tabId = activeBatchTabId;
           const t0 = Date.now();
           try {
@@ -575,12 +576,23 @@ Commands:
               activeBatchTabId = params.tabId;
             }
             if (step.saveAs) {
-              const captured = r.value ?? r.url ?? r.filename ?? r.content ?? r.text ?? r.markdown ?? r.tabId ?? '';
+              const captured = r.value ?? r.url ?? r.filename ?? r.content ?? r.text ?? r.markdown ?? r.compactText ?? r.tabId ?? '';
               vars[step.saveAs] = typeof captured === 'string' ? captured : JSON.stringify(captured);
             }
             const ms = Date.now() - t0;
             const diff = { ok: true };
-            if ((action === 'screenshot' || action === 'print_pdf') && typeof r.base64 === 'string') {
+            if (saveToPath && action !== 'screenshot' && action !== 'print_pdf') {
+              const absOut = path.resolve(saveToPath);
+              const payloadStr = typeof r.compactText === 'string'
+                ? r.compactText
+                : typeof r.content === 'string'
+                  ? r.content
+                  : JSON.stringify(r, null, 2);
+              fs.mkdirSync(path.dirname(absOut), { recursive: true });
+              fs.writeFileSync(absOut, payloadStr, 'utf8');
+              diff.savedTo = absOut;
+              diff.sizeBytes = Buffer.byteLength(payloadStr, 'utf8');
+            } else if ((action === 'screenshot' || action === 'print_pdf') && typeof r.base64 === 'string') {
               const buf = Buffer.from(r.base64, 'base64');
               if (typeof params.path === 'string' && params.path.trim()) {
                 const savedPath = path.resolve(params.path);
@@ -601,6 +613,7 @@ Commands:
               if (Array.isArray(r.matches)) diff.matches = r.matches.slice(0, 15);
               if (Array.isArray(r.elements)) diff.elementCount = r.elements.length;
               if (Array.isArray(r.nodes)) diff.nodes = r.nodes.slice(0, 60);
+              if (typeof r.compactText === 'string') diff.compactText = r.compactText;
               if (Array.isArray(r.tools)) diff.tools = r.tools;
               if (r.jsonLd || r.openGraph || r.media) diff.structured = { jsonLd: r.jsonLd, openGraph: r.openGraph, headings: r.headings, media: r.media, counts: r.counts };
               if (r.matched !== undefined) diff.captured = r;
@@ -609,6 +622,27 @@ Commands:
               if (r.fileSize !== undefined) diff.fileSize = r.fileSize;
               if (r.state) diff.state = r.state;
               if (r.verified !== undefined) diff.verified = r.verified;
+            }
+            if (stepExpect && typeof stepExpect === 'object') {
+              const urlOk = !stepExpect.urlContains || String(r.url || prevUrl).includes(String(stepExpect.urlContains));
+              const bodyText = String(r.content || r.text || r.markdown || r.compactText || JSON.stringify(r.value ?? ''));
+              const textOk = !stepExpect.textContains || bodyText.toLowerCase().includes(String(stepExpect.textContains).toLowerCase());
+              if (!urlOk || !textOk) {
+                results.push({
+                  step: i + 1,
+                  action,
+                  ok: false,
+                  validationFailed: true,
+                  error: !urlOk
+                    ? `Expected URL to contain "${stepExpect.urlContains}" (got "${r.url || prevUrl}")`
+                    : `Expected output to contain "${stepExpect.textContains}"`,
+                  diff,
+                  ms,
+                });
+                if (parsed.stopOnError !== false) break;
+                continue;
+              }
+              diff.expectPassed = true;
             }
             results.push({ step: i + 1, action, ok: true, diff, ms });
           } catch (err) {

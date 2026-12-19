@@ -279,7 +279,7 @@ export async function handleCompositeTool(
         activeRunTabId = resolvedParams.tabId;
       }
       if (saveAs) {
-        const captured = r.value ?? r.url ?? r.filename ?? r.content ?? r.text ?? r.markdown ?? r.tabId ?? '';
+        const captured = r.value ?? r.url ?? r.filename ?? r.content ?? r.text ?? r.markdown ?? r.compactText ?? r.tabId ?? '';
         vars[saveAs] = typeof captured === 'string' ? captured : JSON.stringify(captured);
       }
       if (
@@ -324,6 +324,7 @@ export async function handleCompositeTool(
         if (Array.isArray(r.links)) diff.links = r.links.slice(0, 25);
         if (Array.isArray(r.elements)) diff.elementCount = r.elements.length;
         if (Array.isArray(r.nodes)) diff.nodes = r.nodes.slice(0, 60);
+        if (typeof r.compactText === 'string') diff.compactText = r.compactText;
         if (Array.isArray(r.tools)) diff.tools = r.tools;
         if (r.jsonLd || r.openGraph || r.media) diff.structured = { jsonLd: r.jsonLd, openGraph: r.openGraph, headings: r.headings, media: r.media, counts: r.counts };
         if (r.matched !== undefined) diff.captured = r;

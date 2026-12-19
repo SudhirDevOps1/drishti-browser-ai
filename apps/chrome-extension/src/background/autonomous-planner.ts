@@ -200,6 +200,19 @@ function extractBase64FromDataUrl(dataUrl?: string): { mimeType: string; data: s
 }
 
 export function buildObservationPayload(obs: PlannerObservation): string {
+  const recentRaw = obs.history.slice(-8);
+  const olderSteps = recentRaw.slice(0, Math.max(0, recentRaw.length - 2)).map((h) => h.replace(/\s+/g, ' ').trim().slice(0, 90));
+  const latestSteps = recentRaw.slice(-2);
+  const compactElements = obs.elements
+    .slice(0, 70)
+    .map((el) => {
+      const ref = el.ref || (el.backendNodeId ? `#${el.backendNodeId}` : '');
+      const role = el.role || 'el';
+      const label = (el.text || el.ariaLabel || el.placeholder || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      return `${ref} [${role}] "${label}"${el.href ? ` (${el.href.slice(0, 50)})` : ''}`;
+    })
+    .join('\n');
+
   const compactObs = {
     goal: obs.goal,
     step: obs.step,
@@ -210,8 +223,8 @@ export function buildObservationPayload(obs: PlannerObservation): string {
     ...(obs.tabs?.length ? { tabs: obs.tabs.slice(0, 10) } : {}),
     ...(obs.memory?.length ? { memory: obs.memory.slice(-12) } : {}),
     ...(obs.stuckHint ? { stuckHint: obs.stuckHint } : {}),
-    recentSteps: obs.history.slice(-8),
-    elements: obs.elements.slice(0, 70),
+    recentSteps: [...olderSteps, ...latestSteps],
+    elements: compactElements,
   };
   return JSON.stringify(compactObs);
 }
