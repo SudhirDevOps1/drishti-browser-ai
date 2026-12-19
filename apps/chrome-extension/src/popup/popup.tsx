@@ -41,7 +41,7 @@ export function PopupApp() {
   };
 
   const toggleBridgePower = () => {
-    const next = !(bridgeEnabled && connected);
+    const next = !bridgeEnabled;
     setBridgeEnabled(next);
     setIsReconnecting(true);
     chrome.runtime.sendMessage({ type: 'SET_BRIDGE_ENABLED', enabled: next }, (res) => {
@@ -86,8 +86,9 @@ You are an expert AI Browser Automation Agent empowered to inspect, navigate, an
   };
 
   useEffect(() => {
-    chrome.storage.local.get(['bridgeConnected', 'bridgeAuthToken', 'automationMode', 'automationEnabled', 'lockedTabId'], (res) => {
+    chrome.storage.local.get(['bridgeConnected', 'bridgeEnabled', 'bridgeAuthToken', 'automationMode', 'automationEnabled', 'lockedTabId'], (res) => {
       setConnected(!!res.bridgeConnected);
+      if (res.bridgeEnabled !== undefined) setBridgeEnabled(!!res.bridgeEnabled);
       setTokenConfigured(!!res.bridgeAuthToken);
       if (res.automationMode) setAutomationMode(res.automationMode.toUpperCase());
       if (res.automationEnabled !== undefined) setAutomationEnabled(!!res.automationEnabled);
@@ -129,6 +130,12 @@ You are an expert AI Browser Automation Agent empowered to inspect, navigate, an
       if (area === 'local') {
         if (changes.automationEnabled !== undefined) {
           setAutomationEnabled(!!changes.automationEnabled.newValue);
+        }
+        if (changes.bridgeEnabled !== undefined) {
+          setBridgeEnabled(!!changes.bridgeEnabled.newValue);
+        }
+        if (changes.bridgeConnected !== undefined) {
+          setConnected(!!changes.bridgeConnected.newValue);
         }
         if (changes.lockedTabId !== undefined) {
           setLockedTabId(changes.lockedTabId.newValue || null);
@@ -350,14 +357,14 @@ You are an expert AI Browser Automation Agent empowered to inspect, navigate, an
             onClick={toggleBridgePower}
             disabled={isReconnecting}
             className={`btn-tactile flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl border font-semibold text-xs transition-all disabled:opacity-50 ${
-              connected && bridgeEnabled
+              bridgeEnabled
                 ? 'bg-rose-950/60 hover:bg-rose-900/70 border-rose-500/40 text-rose-300'
                 : 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-500/40 text-emerald-300'
             }`}
-            title={connected && bridgeEnabled ? 'Disconnect bridge & close Native Host' : 'Connect bridge'}
+            title={bridgeEnabled ? 'Disconnect bridge & close Native Host' : 'Turn ON & connect bridge'}
           >
             <Power className="w-3.5 h-3.5" />
-            <span>{connected && bridgeEnabled ? 'Turn OFF' : 'Turn ON'}</span>
+            <span>{bridgeEnabled ? 'Turn OFF' : 'Turn ON'}</span>
           </button>
 
           <button

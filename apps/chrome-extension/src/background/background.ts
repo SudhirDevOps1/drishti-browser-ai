@@ -196,6 +196,7 @@ async function disconnectBridge(): Promise<void> {
   }
   activeTransport = null;
   isConnected = false;
+  chrome.storage.local.set({ bridgeConnected: false }).catch(() => {});
   notifyConnectionStatus(false);
   await cdpSession.detachAll().catch(() => {});
 }
@@ -4071,14 +4072,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === 'SET_AUTOMATION_ENABLED') {
-    if (msg.enabled) taskAborted = false;
-    chrome.storage.local.set({ automationEnabled: !!msg.enabled }).then(() => {
+    const nextEnabled = !!msg.enabled;
+    if (nextEnabled) {
+      taskAborted = false;
+    } else {
+      taskAborted = true;
+      if (pendingHumanGateResolver) {
+        pendingHumanGateResolver({ resume: false });
+        pendingHumanGateResolver = null;
+      }
+    }
+    chrome.storage.local.set({ automationEnabled: nextEnabled }).then(() => {
       broadcastAction(
-        msg.enabled ? 'AI Automation Master Switch Enabled' : 'AI Automation Master Switch Paused',
+        nextEnabled ? 'AI Automation Master Switch Enabled' : 'AI Automation Master Switch Paused',
         'SAFETY',
-        msg.enabled ? 'success' : 'error'
+        nextEnabled ? 'success' : 'error'
       );
-      sendResponse({ ok: true });
+      sendResponse({ ok: true, automationEnabled: nextEnabled });
     });
     return true;
   }

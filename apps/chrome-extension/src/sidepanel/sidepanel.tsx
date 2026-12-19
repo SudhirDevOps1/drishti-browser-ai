@@ -151,6 +151,7 @@ const QUICK_PROMPTS = [
 export function SidePanelApp() {
   const [connected, setConnected] = useState<boolean>(false);
   const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
+  const [bridgeEnabled, setBridgeEnabled] = useState<boolean>(true);
   const [lockedTabId, setLockedTabId] = useState<number | null>(null);
   const [mode, setMode] = useState<'manual' | 'assisted' | 'auto'>('auto');
   const [taskPrompt, setTaskPrompt] = useState<string>('');
@@ -460,6 +461,29 @@ export function SidePanelApp() {
     setAutomationEnabled(next);
     chrome.storage.local.set({ automationEnabled: next });
     chrome.runtime.sendMessage({ type: 'SET_AUTOMATION_ENABLED', enabled: next }).catch(() => {});
+    if (!next) {
+      setIsRunning(false);
+      setDispatchBanner({ text: 'AI Automation Paused. Click "AI: ON" to resume.', tone: 'info' });
+    } else {
+      setDispatchBanner({ text: 'AI Automation Resumed.', tone: 'success' });
+    }
+  };
+
+  const toggleBridgePower = () => {
+    const next = !bridgeEnabled;
+    setBridgeEnabled(next);
+    chrome.runtime.sendMessage({ type: 'SET_BRIDGE_ENABLED', enabled: next }, (res) => {
+      if (res) {
+        setConnected(Boolean(res.connected));
+        if (res.bridgeEnabled !== undefined) setBridgeEnabled(Boolean(res.bridgeEnabled));
+      } else if (!next) {
+        setConnected(false);
+      }
+      setDispatchBanner({
+        text: next ? 'Local Bridge turning ON & connecting...' : 'Local Bridge turned OFF & Native Host closed.',
+        tone: next ? 'info' : 'error',
+      });
+    });
   };
 
   const toggleLockTab = (tabId: number) => {
@@ -470,8 +494,9 @@ export function SidePanelApp() {
   };
 
   useEffect(() => {
-    chrome.storage.local.get(['bridgeConnected', 'automationMode', 'automationEnabled', 'lockedTabId', 'missionHistory', 'customMacros', 'cursorSpeed', 'trustedCdpMode'], (res) => {
+    chrome.storage.local.get(['bridgeConnected', 'bridgeEnabled', 'automationMode', 'automationEnabled', 'lockedTabId', 'missionHistory', 'customMacros', 'cursorSpeed', 'trustedCdpMode'], (res) => {
       setConnected(!!res.bridgeConnected);
+      if (res.bridgeEnabled !== undefined) setBridgeEnabled(!!res.bridgeEnabled);
       if (res.automationMode) setMode(res.automationMode);
       if (res.automationEnabled !== undefined) setAutomationEnabled(!!res.automationEnabled);
       if (res.lockedTabId) setLockedTabId(res.lockedTabId);
@@ -626,6 +651,12 @@ export function SidePanelApp() {
       if (area === 'local') {
         if (changes.automationEnabled !== undefined) {
           setAutomationEnabled(!!changes.automationEnabled.newValue);
+        }
+        if (changes.bridgeEnabled !== undefined) {
+          setBridgeEnabled(!!changes.bridgeEnabled.newValue);
+        }
+        if (changes.bridgeConnected !== undefined) {
+          setConnected(!!changes.bridgeConnected.newValue);
         }
         if (changes.lockedTabId !== undefined) {
           setLockedTabId(changes.lockedTabId.newValue || null);
@@ -1001,21 +1032,36 @@ export function SidePanelApp() {
             <span>{automationEnabled ? 'AI: ON' : 'AI: PAUSED'}</span>
           </button>
 
-          {/* Bridge indicator */}
-          <div
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border transition ${
-              connected
-                ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300'
-                : 'bg-rose-950/70 border-rose-500/40 text-rose-300'
+          {/* Clickable Bridge Power Toggle */}
+          <button
+            type="button"
+            onClick={toggleBridgePower}
+            className={`btn-tactile flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border transition ${
+              !bridgeEnabled
+                ? 'bg-slate-900/80 border-slate-600/60 text-slate-300 hover:bg-slate-800/80'
+                : connected
+                ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/60'
+                : 'bg-rose-950/70 border-rose-500/40 text-rose-300 hover:bg-rose-900/60'
             }`}
+            title={
+              !bridgeEnabled
+                ? 'Local Bridge is OFF (Click to Turn ON)'
+                : connected
+                ? 'Local Bridge Connected (Click to Turn OFF & close Native Host)'
+                : 'Local Bridge Offline (Click to Turn OFF)'
+            }
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                connected ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-rose-500'
+                !bridgeEnabled
+                  ? 'bg-slate-500'
+                  : connected
+                  ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                  : 'bg-rose-500'
               }`}
             />
-            <span>{connected ? 'Bridge 7483' : 'Bridge Offline'}</span>
-          </div>
+            <span>{!bridgeEnabled ? 'Bridge OFF' : connected ? 'Bridge 7483' : 'Bridge Offline'}</span>
+          </button>
 
           <button
             onClick={() => chrome.runtime.openOptionsPage()}
