@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { GitHubMetaBadge } from '../components/GitHubMetaBadge';
 import {
   Key,
   Shield,
@@ -547,7 +548,7 @@ export function OptionsApp() {
               );
             })}
 
-            <div className="pt-6 px-3">
+            <div className="pt-6 px-3 space-y-3">
               <div className="p-3.5 rounded-xl bg-slate-900/50 border border-slate-800 text-[11px] text-slate-400 space-y-2">
                 <div className="font-bold text-slate-300 flex items-center gap-1.5">
                   <Info className="w-3.5 h-3.5 text-blue-400" />
@@ -557,6 +558,7 @@ export function OptionsApp() {
                   Start your local MCP server with <code className="text-cyan-400 font-mono">pnpm mcp:start</code> to begin automating Chrome.
                 </p>
               </div>
+              <GitHubMetaBadge variant="card" />
             </div>
           </aside>
 

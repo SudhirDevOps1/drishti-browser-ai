@@ -45,6 +45,7 @@ import { exportReplayToWebM } from '../utils/replay-exporter';
 import { speakNaturalReply, stopSpeaking } from '../utils/voice-engine';
 import { detectTaskIntent } from '../background/autonomous-planner';
 import { MarkdownCodeView } from '../components/MarkdownCodeView';
+import { GitHubMetaBadge } from '../components/GitHubMetaBadge';
 import '../styles.css';
 
 interface TabItem {
@@ -2689,6 +2690,7 @@ export function SidePanelApp() {
         </span>
         <span className="font-mono text-slate-500">127.0.0.1:7483</span>
       </div>
+      <GitHubMetaBadge variant="bar" />
     </div>
   );
 }

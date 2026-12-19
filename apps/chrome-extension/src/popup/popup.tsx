@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { GitHubMetaBadge } from '../components/GitHubMetaBadge';
 import {
   Globe,
   Radio,
@@ -407,6 +408,7 @@ You are an expert AI Browser Automation Agent empowered to inspect, navigate, an
         </button>
         <span className="font-mono text-slate-400">v0.1.3</span>
       </div>
+      <GitHubMetaBadge variant="compact" />
     </div>
   );
 }
