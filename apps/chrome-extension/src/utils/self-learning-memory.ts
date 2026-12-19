@@ -106,14 +106,61 @@ async function ensureMigratedToIndexedDb(): Promise<void> {
   return migrationPromise;
 }
 
+export type SiteContextType = 'media' | 'code' | 'docs' | 'search' | 'shopping' | 'social' | 'general';
+
+export function classifySiteContext(rawUrl: string): SiteContextType {
+  const domain = extractDomain(rawUrl);
+  if (!domain) return 'general';
+  if (/(youtube|youtu\.be|spotify|netflix|soundcloud|twitch|hotstar|primevideo)/i.test(domain)) return 'media';
+  if (/(github|gitlab|bitbucket|stackoverflow|npmjs|pypi|codesandbox|codepen)/i.test(domain)) return 'code';
+  if (/(wikipedia|developer\.mozilla|docs\.|readthedocs|notion|medium|dev\.to)/i.test(domain)) return 'docs';
+  if (/(google\.|bing\.|duckduckgo|brave\.|perplexity)/i.test(domain)) return 'search';
+  if (/(amazon|flipkart|ebay|shopify|myntra|meesho|books\.toscrape)/i.test(domain)) return 'shopping';
+  if (/(x\.com|twitter|instagram|facebook|linkedin|reddit|discord|telegram|whatsapp)/i.test(domain)) return 'social';
+  return 'general';
+}
+
+export async function getLearnedMemoryStats(): Promise<{
+  workflows: number;
+  avoidedSelectors: number;
+  topDomains: Array<{ domain: string; count: number }>;
+}> {
+  const db = getDrishtiDb();
+  if (!db) return { workflows: 0, avoidedSelectors: 0, topDomains: [] };
+  await ensureMigratedToIndexedDb();
+  try {
+    const [workflows, avoidedSelectors, rows] = await Promise.all([
+      db.learnedWorkflows.count(),
+      db.failedSelectors.count(),
+      db.learnedWorkflows.orderBy('successCount').reverse().limit(100).toArray(),
+    ]);
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      if (!r.domain) continue;
+      counts.set(r.domain, (counts.get(r.domain) || 0) + 1);
+    }
+    const topDomains = Array.from(counts.entries())
+      .map(([domain, count]) => ({ domain, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+    return { workflows, avoidedSelectors, topDomains };
+  } catch {
+    return { workflows: 0, avoidedSelectors: 0, topDomains: [] };
+  }
+}
+
 export async function getRelevantLearnedHints(goal: string, url: string): Promise<string[]> {
   const db = getDrishtiDb();
   if (!db) return [];
   await ensureMigratedToIndexedDb();
 
   const domain = extractDomain(url);
+  const contextType = classifySiteContext(url);
   const gKey = normalizeGoalKey(goal);
   const hints: string[] = [];
+  if (domain) {
+    hints.push(`CONTEXT [${contextType} | ${domain}]`);
+  }
 
   try {
     // 1. Indexed domain lookup for learned workflows + recent global fallback

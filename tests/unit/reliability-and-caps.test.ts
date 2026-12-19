@@ -375,6 +375,8 @@ describe('Safety, PII Redaction & Audit Log', () => {
     const cliSrc = readFileSync(join(ROOT, 'scripts/drishti-exec.mjs'), 'utf8');
 
     expect(memSrc).toContain('getRelevantLearnedHints');
+    expect(memSrc).toContain('classifySiteContext');
+    expect(memSrc).toContain('getLearnedMemoryStats');
     expect(memSrc).toContain('recordSuccessfulMission');
     expect(memSrc).toContain('recordFailedSelector');
     expect(plannerSrc).toContain('learnedHints');
