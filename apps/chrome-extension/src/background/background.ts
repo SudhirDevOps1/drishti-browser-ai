@@ -19,6 +19,10 @@ import {
   recordSuccessfulMission,
   type LearnedStepHint,
 } from '../utils/self-learning-memory';
+import {
+  getUserPreferencesPromptBlock,
+  saveUserPreferencesFromMessage,
+} from '../utils/user-memory';
 
 const BRIDGE_WS_URL = 'ws://127.0.0.1:7483';
 const NATIVE_HOST_NAME = 'com.drishti.bridge';
@@ -3444,7 +3448,10 @@ async function executeNaturalTask(prompt: string, mode: string, tabId?: number):
           } catch {}
         }
 
-        const learnedHints = await getRelevantLearnedHints(activeGoal, String(snap?.url || ''));
+        const [learnedHints, userProfile] = await Promise.all([
+          getRelevantLearnedHints(activeGoal, String(snap?.url || '')),
+          getUserPreferencesPromptBlock(),
+        ]);
         const decision = await planNextAction(
           {
             provider,
@@ -3464,6 +3471,7 @@ async function executeNaturalTask(prompt: string, mode: string, tabId?: number):
             history: stepLog,
             memory,
             learnedHints,
+            userProfile: userProfile || undefined,
             stuckHint,
             screenshotDataUrl,
             elements: (snap?.elements || []) as any,
@@ -3933,6 +3941,10 @@ chrome.runtime.onConnect.addListener((port) => {
       const provider = String(llmCfg.llmProvider || 'mcp') as LlmProvider;
       const apiKey = await decryptSecret(String(llmCfg.llmApiKeyEnc || llmCfg.llmApiKey || ''));
       const tabIds = Array.isArray(msg.tabIds) ? (msg.tabIds as number[]) : [];
+      const rawMsgs = (Array.isArray(msg.messages) ? msg.messages : []) as ChatTurnMessage[];
+      const lastUserText = [...rawMsgs].reverse().find((m) => m.role === 'user')?.content || '';
+      if (lastUserText) await saveUserPreferencesFromMessage(lastUserText);
+      const userProfile = await getUserPreferencesPromptBlock();
       const { tabContexts, extraAttachments } = await collectChatTabContexts(tabIds, provider);
       const userAttachments = (Array.isArray(msg.attachments) ? msg.attachments : []) as ChatAttachmentInput[];
       let lastPostAt = 0;
@@ -3944,9 +3956,10 @@ chrome.runtime.onConnect.addListener((port) => {
           baseUrl: llmCfg.llmBaseUrl ? String(llmCfg.llmBaseUrl) : undefined,
         },
         {
-          messages: (Array.isArray(msg.messages) ? msg.messages : []) as ChatTurnMessage[],
+          messages: rawMsgs,
           attachments: [...userAttachments, ...extraAttachments],
           tabContexts,
+          userProfile: userProfile || undefined,
           onChunk: (_delta, accumulated) => {
             if (disconnected) return;
             const now = Date.now();
@@ -4016,6 +4029,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const provider = String(llmCfg.llmProvider || 'mcp') as LlmProvider;
       const apiKey = await decryptSecret(String(llmCfg.llmApiKeyEnc || llmCfg.llmApiKey || ''));
       const tabIds = Array.isArray(msg.tabIds) ? (msg.tabIds as number[]) : [];
+      const rawMsgs = (Array.isArray(msg.messages) ? msg.messages : []) as ChatTurnMessage[];
+      const lastUserText = [...rawMsgs].reverse().find((m) => m.role === 'user')?.content || '';
+      if (lastUserText) await saveUserPreferencesFromMessage(lastUserText);
+      const userProfile = await getUserPreferencesPromptBlock();
       const { tabContexts, extraAttachments } = await collectChatTabContexts(tabIds, provider);
       const userAttachments = (Array.isArray(msg.attachments) ? msg.attachments : []) as ChatAttachmentInput[];
       const chatRes = await runChatTurn(
@@ -4026,9 +4043,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           baseUrl: llmCfg.llmBaseUrl ? String(llmCfg.llmBaseUrl) : undefined,
         },
         {
-          messages: (Array.isArray(msg.messages) ? msg.messages : []) as ChatTurnMessage[],
+          messages: rawMsgs,
           attachments: [...userAttachments, ...extraAttachments],
           tabContexts,
+          userProfile: userProfile || undefined,
         }
       );
       return { ok: true, ...chatRes };

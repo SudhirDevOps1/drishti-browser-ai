@@ -48,6 +48,7 @@ export interface PlannerObservation {
   history: string[];
   memory?: string[];
   learnedHints?: string[];
+  userProfile?: string;
   stuckHint?: string;
   screenshotDataUrl?: string;
   elements: Array<{
@@ -224,6 +225,7 @@ export function buildObservationPayload(obs: PlannerObservation): string {
     ...(obs.tabs?.length ? { tabs: obs.tabs.slice(0, 10) } : {}),
     ...(obs.memory?.length ? { memory: obs.memory.slice(-12) } : {}),
     ...(obs.learnedHints?.length ? { learnedHints: obs.learnedHints.slice(0, 4) } : {}),
+    ...(obs.userProfile ? { userProfile: obs.userProfile.slice(0, 600) } : {}),
     ...(obs.stuckHint ? { stuckHint: obs.stuckHint } : {}),
     recentSteps: [...olderSteps, ...latestSteps],
     elements: compactElements,
@@ -523,9 +525,13 @@ export async function runChatTurn(
     messages: ChatTurnMessage[];
     attachments?: ChatAttachmentInput[];
     tabContexts?: Array<{ title: string; url: string; content: string }>;
+    userProfile?: string;
     onChunk?: (delta: string, accumulated: string) => void;
   }
 ): Promise<{ reply: string; usage: ChatTokenUsage }> {
+  const systemPrompt = input.userProfile
+    ? `${CHAT_SYSTEM_PROMPT}\n\n${input.userProfile}`
+    : CHAT_SYSTEM_PROMPT;
   const contextBlocks: string[] = [];
   for (const tab of input.tabContexts || []) {
     contextBlocks.push(`[Attached Tab: ${tab.title} (${tab.url})]\n${tab.content.slice(0, 8000)}`);
@@ -575,7 +581,7 @@ export async function runChatTurn(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: CHAT_SYSTEM_PROMPT }] },
+        systemInstruction: { parts: [{ text: systemPrompt }] },
         contents,
         generationConfig: { temperature: 0.3 },
       }),
@@ -634,7 +640,7 @@ export async function runChatTurn(
         model,
         temperature: 0.3,
         stream: useStream,
-        messages: [{ role: 'system', content: CHAT_SYSTEM_PROMPT }, ...formattedMsgs],
+        messages: [{ role: 'system', content: systemPrompt }, ...formattedMsgs],
       }),
     });
     if (!resp.ok) throw new Error(redactSecrets(`${config.provider} error ${resp.status}: ${await resp.text()}`));
@@ -684,7 +690,7 @@ export async function runChatTurn(
     const resp = await fetch(`${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, stream: useStream, messages: [{ role: 'system', content: CHAT_SYSTEM_PROMPT }, ...formattedMsgs] }),
+      body: JSON.stringify({ model, stream: useStream, messages: [{ role: 'system', content: systemPrompt }, ...formattedMsgs] }),
     });
     if (!resp.ok) throw new Error(redactSecrets(`Ollama error ${resp.status}: ${await resp.text()}`));
     if (useStream && resp.body) {

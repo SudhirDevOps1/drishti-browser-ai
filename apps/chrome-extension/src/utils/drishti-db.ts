@@ -26,15 +26,31 @@ export interface FailedSelectorRecord {
   lastUsedAt: number;
 }
 
+export type UserPrefCategory = 'favorite' | 'language' | 'style' | 'profile' | 'note';
+
+export interface UserPreferenceRecord {
+  id?: number;
+  key: string;
+  category: UserPrefCategory;
+  value: string;
+  updatedAt: number;
+}
+
 class DrishtiDatabase extends Dexie {
   learnedWorkflows!: Table<LearnedWorkflowRecord, number>;
   failedSelectors!: Table<FailedSelectorRecord, number>;
+  userPreferences!: Table<UserPreferenceRecord, number>;
 
   constructor() {
     super('DrishtiBrowserAI');
     this.version(1).stores({
       learnedWorkflows: '++id, domain, goalKey, [domain+goalKey], successCount, lastUsedAt',
       failedSelectors: '++id, domain, selector, [domain+selector], failCount, lastUsedAt',
+    });
+    this.version(2).stores({
+      learnedWorkflows: '++id, domain, goalKey, [domain+goalKey], successCount, lastUsedAt',
+      failedSelectors: '++id, domain, selector, [domain+selector], failCount, lastUsedAt',
+      userPreferences: '++id, &key, category, updatedAt',
     });
   }
 }
