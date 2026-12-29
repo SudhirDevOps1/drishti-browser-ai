@@ -31,7 +31,8 @@ function readLocalToken(): string {
 }
 
 const BRIDGE_WS_URL = process.env.BRIDGE_WS_URL || 'ws://127.0.0.1:7483';
-const AUTH_TOKEN = process.env.BRIDGE_AUTH_TOKEN || readLocalToken();
+// Prefer live .drishti-token on disk so stale BRIDGE_AUTH_TOKEN values in MCP client configs never break auth
+const AUTH_TOKEN = readLocalToken() || process.env.BRIDGE_AUTH_TOKEN || '';
 
 const bridge = new BridgeClient(BRIDGE_WS_URL, AUTH_TOKEN);
 const store = new MemoryStore();
