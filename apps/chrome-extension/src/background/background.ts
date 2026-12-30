@@ -23,6 +23,32 @@ import {
   getUserPreferencesPromptBlock,
   saveUserPreferencesFromMessage,
 } from '../utils/user-memory';
+import {
+  buildScriptTarget,
+  formatFrameRef,
+  parseFrameRef,
+} from '../utils/frame-ref';
+import { getDrishtiDb, type LearnedStepRow } from '../utils/drishti-db';
+import {
+  applyHealedStep,
+  buildCompiledStepParams,
+  canAttemptHeal,
+  mapCompiledAction,
+} from '../utils/compiled-replay';
+import {
+  extractDataApisFromRequests,
+  flattenJsonLd,
+  getSmartExtractRecipe,
+  isPlaceholderImageUrl,
+  isUsableLinkUrl,
+  parseJsonScriptSafely,
+  pickBestCandidate,
+  saveSmartExtractRecipe,
+  scoreExtractedItems,
+  scoreJsonLdItems,
+  sortJsonLdByPriority,
+  type ExtractStrategy,
+} from '../utils/smart-extract';
 
 const BRIDGE_WS_URL = 'ws://127.0.0.1:7483';
 const NATIVE_HOST_NAME = 'com.drishti.bridge';
@@ -721,7 +747,8 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
       case 'WEBMCP_DISCOVER':   result = await webmcpDiscover(payload); break;
       case 'WEBMCP_CALL':       result = await webmcpCall(payload); break;
       case 'EXTRACT_STRUCTURED': result = await extractStructured(payload); break;
-      case 'CAPTURE_API':       result = await captureApi(payload); break;
+      case 'SMART_EXTRACT':      result = await smartExtract(payload); break;
+      case 'CAPTURE_API':        result = await captureApi(payload); break;
       case 'INSPECT':           result = await inspectElement(payload); break;
       case 'GET_TEXT':          result = await getPageText(payload); break;
       case 'EVALUATE':          result = await evaluateInPage(payload); break;
@@ -748,8 +775,10 @@ async function handleCommand(action: string, payload: Record<string, unknown>): 
       case 'WAIT_DOWNLOAD':     result = await waitDownload(payload); break;
       case 'GET_PAGE_INFO':     result = await getPageInfo(payload); break;
       case 'GET_CONSOLE_LOGS':  result = await getConsoleLogs(payload); break;
+      case 'GET_PERF_VITALS':   result = await getPerfVitals(payload); break;
       case 'BATCH_COMPARE':     result = await batchCompare(payload); break;
       case 'GET_LEARNING_STATS': result = await getLearningStats(); break;
+      case 'REPLAY_COMPILED_WORKFLOW': result = await executeCompiledWorkflow(payload); break;
       case 'GROUP_TABS':        result = await groupTabs(payload); break;
       case 'EXECUTE_WORKFLOW':  result = await executeWorkflow(payload); break;
       case 'VERIFY_ACTION':     result = await verifyAction(payload); break;
@@ -1437,14 +1466,74 @@ async function getDomSnapshot(payload: Record<string, unknown>): Promise<unknown
   const includeHtml = Boolean(payload.includeHtml);
   const includeHidden = Boolean(payload.includeHidden);
   const compact = payload.compact !== false;
+  const allFrames = Boolean(payload.allFrames);
   const maxElements = Math.min(Math.max(Number(payload.maxElements ?? 150) || 150, 10), 250);
-  const results = await chrome.scripting.executeScript({
-    target: { tabId: target },
-    func: extractDomSnapshot,
-    args: [includeHtml, includeHidden, compact, maxElements],
-  });
 
-  return results[0]?.result;
+  if (!allFrames) {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: target },
+      func: extractDomSnapshot,
+      args: [includeHtml, includeHidden, compact, maxElements],
+    });
+    return results[0]?.result;
+  }
+
+  let frameResults: Array<{ frameId: number; result?: unknown }> = [];
+  try {
+    frameResults = (await chrome.scripting.executeScript({
+      target: { tabId: target, allFrames: true },
+      func: extractDomSnapshot,
+      args: [includeHtml, includeHidden, compact, Math.max(40, Math.floor(maxElements / 2))],
+    })) as Array<{ frameId: number; result?: unknown }>;
+  } catch {
+    const fallback = await chrome.scripting.executeScript({
+      target: { tabId: target },
+      func: extractDomSnapshot,
+      args: [includeHtml, includeHidden, compact, maxElements],
+    });
+    return fallback[0]?.result;
+  }
+
+  const mainRes = (frameResults.find((f) => f.frameId === 0)?.result || frameResults[0]?.result || {}) as {
+    url?: string;
+    title?: string;
+    elements?: Array<Record<string, unknown>>;
+    headings?: unknown[];
+    metaDescription?: string | null;
+    language?: string;
+    html?: string;
+  };
+  const mergedElements: Array<Record<string, unknown>> = [];
+  const frames: Array<{ frameId: number; url: string; elementCount: number }> = [];
+
+  for (const fr of frameResults) {
+    const data = fr.result as { url?: string; elements?: Array<Record<string, unknown>> } | undefined;
+    if (!data || !Array.isArray(data.elements)) continue;
+    const fUrl = String(data.url || '');
+    let shortUrl = fUrl;
+    try {
+      const u = new URL(fUrl);
+      shortUrl = `${u.origin}${u.pathname}`.slice(0, 100);
+    } catch {}
+    frames.push({ frameId: fr.frameId, url: shortUrl, elementCount: data.elements.length });
+    for (const el of data.elements) {
+      if (mergedElements.length >= maxElements) break;
+      const rawRef = String(el.ref || '');
+      mergedElements.push({
+        ...el,
+        ref: formatFrameRef(fr.frameId, rawRef),
+        ...(fr.frameId > 0 ? { frameId: fr.frameId, frameUrl: shortUrl } : {}),
+      });
+    }
+  }
+
+  return {
+    ...mainRes,
+    elements: mergedElements,
+    allFrames: true,
+    frameCount: frames.length,
+    frames,
+  };
 }
 
 export interface ElementSnapshot {
@@ -1894,7 +1983,9 @@ async function clickElement(payload: Record<string, unknown>): Promise<unknown> 
     const tab = await chrome.tabs.get(target);
     if (tab?.url) hostname = new URL(tab.url).hostname;
   } catch {}
-  const refSelector = payload.ref ? `[data-drishti-ref="${String(payload.ref)}"]` : null;
+  const parsedRef = parseFrameRef(payload.ref, payload.frameId);
+  const refSelector = parsedRef.refSelector || null;
+  const scriptTarget = buildScriptTarget(target, parsedRef.frameId);
   const resolvedInputSelector = refSelector || (payload.selector as string) || null;
   const cachedSelector =
     !refSelector && typeof payload.cachedSelector === 'string' && payload.cachedSelector.trim()
@@ -1911,7 +2002,7 @@ async function clickElement(payload: Record<string, unknown>): Promise<unknown> 
 
   const runLocate = () =>
     chrome.scripting.executeScript({
-      target: { tabId: target },
+      target: scriptTarget,
       func: async (
         selector: string | null,
         x: number | null,
@@ -2323,15 +2414,17 @@ async function typeText(payload: Record<string, unknown>): Promise<unknown> {
   await armBlobInterceptor(target);
 
   const typeStartedAt = Date.now();
+  const parsedTypeRef = parseFrameRef(payload.ref, payload.frameId);
+  const typeScriptTarget = buildScriptTarget(target, parsedTypeRef.frameId);
   const resolvedTypeSelector =
-    (payload.selector as string) || (payload.ref ? `[data-drishti-ref="${String(payload.ref)}"]` : null);
+    (payload.selector as string) || parsedTypeRef.refSelector || null;
   const textToType = String(payload.text ?? '');
   const clearFirst = Boolean(payload.clearFirst ?? payload.clear);
   const simulateKeys = Boolean(payload.simulateKeys);
   const instantType = !simulateKeys && (Boolean(payload.instant) || textToType.length <= 60);
 
   const prepTypeRes = await chrome.scripting.executeScript({
-    target: { tabId: target },
+    target: typeScriptTarget,
     func: async (selector: string | null, text: string) => {
       let el: HTMLInputElement | HTMLTextAreaElement | null = null;
       if (selector) {
@@ -4217,6 +4310,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((err) => sendResponse({ success: false, error: String(err) }));
     return true;
   }
+  if (msg.type === 'REPLAY_COMPILED_WORKFLOW') {
+    executeCompiledWorkflow((msg.payload || msg) as Record<string, unknown>)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err), tokensUsed: 0 }));
+    return true;
+  }
   if (msg.type === 'CLEAR_DEV_TELEMETRY') {
     chrome.storage.session.set({ consoleLogs: [], networkErrors: [] }).then(() => {
       sendResponse({ ok: true });
@@ -5107,6 +5206,7 @@ async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
   const maxNodes = Math.min(Math.max(Number(payload.maxNodes ?? 120) || 120, 10), 300);
   const depth = Math.min(Math.max(Number(payload.depth ?? 12) || 12, 2), 24);
   const compact = payload.compact === true;
+  const pierce = payload.pierce === true;
 
   if (!axEnabledTabs.has(target)) {
     await cdpSession.sendCommand(target, 'Accessibility.enable', {});
@@ -5156,6 +5256,57 @@ async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
     }
     nodes.push(item);
   }
+
+  let piercedAdded = 0;
+  if (pierce && nodes.length < maxNodes) {
+    try {
+      const seenBackend = new Set<number>(
+        nodes.map((n) => n.backendNodeId).filter((v): v is number => typeof v === 'number')
+      );
+      const flat = (await cdpSession.sendCommand(target, 'DOM.getFlattenedDocument', {
+        depth: -1,
+        pierce: true,
+      })) as {
+        nodes?: Array<{
+          backendNodeId?: number;
+          nodeName?: string;
+          attributes?: string[];
+        }>;
+      };
+      const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'IFRAME']);
+      for (const fn of flat?.nodes || []) {
+        if (nodes.length >= maxNodes) break;
+        const bid = fn.backendNodeId;
+        if (typeof bid !== 'number' || seenBackend.has(bid)) continue;
+        const tag = String(fn.nodeName || '').toUpperCase();
+        const attrs = Array.isArray(fn.attributes) ? fn.attributes : [];
+        let role = '';
+        let label = '';
+        for (let i = 0; i < attrs.length - 1; i += 2) {
+          const k = attrs[i].toLowerCase();
+          const v = attrs[i + 1];
+          if (k === 'role') role = v.toLowerCase();
+          else if (k === 'aria-label' || k === 'placeholder' || k === 'title') {
+            if (!label) label = v.trim();
+          }
+        }
+        if (!INTERACTIVE_TAGS.has(tag) && !KEEP_ROLES.has(role)) continue;
+        if (!label && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'IFRAME') continue;
+        seenBackend.add(bid);
+        idx += 1;
+        piercedAdded += 1;
+        nodes.push({
+          ref: `@ax${idx}`,
+          role: role || tag.toLowerCase(),
+          name: label.slice(0, 120),
+          backendNodeId: bid,
+        });
+      }
+    } catch {
+      // Safe fallback if DOM.getFlattenedDocument is unavailable on restricted pages
+    }
+  }
+
   const tab = await chrome.tabs.get(target).catch(() => null);
   if (compact) {
     const compactText = nodes
@@ -5166,9 +5317,703 @@ async function getAxTree(payload: Record<string, unknown>): Promise<unknown> {
           }`
       )
       .join('\n');
-    return { url: tab?.url || '', title: tab?.title || '', nodeCount: nodes.length, depth, compactText };
+    return {
+      url: tab?.url || '',
+      title: tab?.title || '',
+      nodeCount: nodes.length,
+      depth,
+      ...(pierce ? { pierce: true, piercedAdded } : {}),
+      compactText,
+    };
   }
-  return { url: tab?.url || '', title: tab?.title || '', nodeCount: nodes.length, depth, nodes };
+  return {
+    url: tab?.url || '',
+    title: tab?.title || '',
+    nodeCount: nodes.length,
+    depth,
+    ...(pierce ? { pierce: true, piercedAdded } : {}),
+    nodes,
+  };
+}
+
+async function getPerfVitals(payload: Record<string, unknown>): Promise<unknown> {
+  const tabId = payload.tabId as number | undefined;
+  const deep = Boolean(payload.deep);
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (!target) throw new Error('No active tab');
+
+  const execRes = await chrome.scripting.executeScript({
+    target: { tabId: target },
+    args: [deep],
+    func: async (includeDeep: boolean) => {
+      const round = (n: number | null | undefined): number | null =>
+        typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+
+      const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+      const paints = performance.getEntriesByType('paint');
+      const fcpEntry = paints.find((p) => p.name === 'first-contentful-paint');
+      const resources = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+      const transferBytes = resources.reduce((sum, r) => sum + (r.transferSize || 0), 0);
+
+      let lcpMs: number | null = null;
+      let cls = 0;
+      let longTaskCount = 0;
+      let longestTaskMs = 0;
+      const observeBuffered = (type: string, cb: (entries: PerformanceEntry[]) => void) =>
+        new Promise<void>((resolve) => {
+          try {
+            const obs = new PerformanceObserver((list) => {
+              cb(list.getEntries());
+            });
+            obs.observe({ type, buffered: true });
+            setTimeout(() => {
+              try {
+                obs.disconnect();
+              } catch {}
+              resolve();
+            }, 60);
+          } catch {
+            resolve();
+          }
+        });
+
+      await Promise.all([
+        observeBuffered('largest-contentful-paint', (entries) => {
+          const last = entries[entries.length - 1];
+          if (last) lcpMs = last.startTime;
+        }),
+        observeBuffered('layout-shift', (entries) => {
+          for (const e of entries) {
+            const ls = e as PerformanceEntry & { value?: number; hadRecentInput?: boolean };
+            if (!ls.hadRecentInput && typeof ls.value === 'number') cls += ls.value;
+          }
+        }),
+        ...(includeDeep
+          ? [
+              observeBuffered('longtask', (entries) => {
+                longTaskCount = entries.length;
+                for (const e of entries) {
+                  if (e.duration > longestTaskMs) longestTaskMs = e.duration;
+                }
+              }),
+            ]
+          : []),
+      ]);
+
+      const perfWithMem = performance as Performance & {
+        memory?: { usedJSHeapSize?: number };
+      };
+      const jsHeapUsedMb =
+        typeof perfWithMem.memory?.usedJSHeapSize === 'number'
+          ? Math.round((perfWithMem.memory.usedJSHeapSize / (1024 * 1024)) * 10) / 10
+          : null;
+
+      const slowResources = includeDeep
+        ? [...resources]
+            .sort((a, b) => (b.duration || 0) - (a.duration || 0))
+            .slice(0, 5)
+            .map((r) => ({
+              name: r.name.replace(/^https?:\/\//, '').slice(0, 60),
+              initiatorType: r.initiatorType,
+              durationMs: Math.round(r.duration || 0),
+            }))
+        : undefined;
+
+      return {
+        url: window.location.href,
+        ttfbMs: round(nav ? nav.responseStart - nav.requestStart : null),
+        domContentLoadedMs: round(nav?.domContentLoadedEventEnd),
+        loadMs: round(nav?.loadEventEnd),
+        fcpMs: round(fcpEntry?.startTime),
+        lcpMs: round(lcpMs),
+        cls: Math.round(cls * 10000) / 10000,
+        domNodes: document.getElementsByTagName('*').length,
+        resourcesCount: resources.length,
+        transferSizeKb: Math.round((transferBytes / 1024) * 10) / 10,
+        jsHeapUsedMb,
+        ...(includeDeep
+          ? {
+              longTaskCount,
+              longestTaskMs: Math.round(longestTaskMs),
+              slowResources,
+            }
+          : {}),
+      };
+    },
+  });
+
+  const metrics = (execRes[0]?.result || {}) as Record<string, unknown>;
+  let consoleErrorCount = 0;
+  let failedNetworkCount = 0;
+  try {
+    const cRes = (await getConsoleLogs({ tabId: target, levels: ['error'] })) as { logs?: unknown[]; count?: number };
+    consoleErrorCount = Array.isArray(cRes?.logs) ? cRes.logs.length : Number(cRes?.count || 0);
+  } catch {}
+  try {
+    const nRes = (await getNetworkLogs({ tabId: target })) as {
+      requests?: Array<{ status?: number; failed?: boolean }>;
+      errors?: unknown[];
+    };
+    if (Array.isArray(nRes?.errors)) {
+      failedNetworkCount = nRes.errors.length;
+    } else if (Array.isArray(nRes?.requests)) {
+      failedNetworkCount = nRes.requests.filter((r) => r.failed || (typeof r.status === 'number' && r.status >= 400)).length;
+    }
+  } catch {}
+
+  let cdpPerf: Record<string, number | null> | undefined;
+  let cdpHeap: Record<string, number> | undefined;
+  if (deep) {
+    try {
+      await cdpSession.sendCommand(target, 'Performance.enable', {});
+      const pm = (await cdpSession.sendCommand(target, 'Performance.getMetrics', {})) as {
+        metrics?: Array<{ name: string; value: number }>;
+      };
+      const map = new Map((pm?.metrics || []).map((m) => [m.name, m.value]));
+      const toMs = (k: string) => (map.has(k) ? Math.round((map.get(k) || 0) * 1000 * 10) / 10 : null);
+      cdpPerf = {
+        scriptDurationMs: toMs('ScriptDuration'),
+        layoutDurationMs: toMs('LayoutDuration'),
+        recalcStyleDurationMs: toMs('RecalcStyleDuration'),
+        nodes: map.has('Nodes') ? Math.round(map.get('Nodes') || 0) : null,
+        jsEventListeners: map.has('JSEventListeners') ? Math.round(map.get('JSEventListeners') || 0) : null,
+      };
+    } catch {}
+    try {
+      const hu = (await cdpSession.sendCommand(target, 'Runtime.getHeapUsage', {})) as {
+        usedSize?: number;
+        totalSize?: number;
+      };
+      if (typeof hu?.usedSize === 'number' && typeof hu?.totalSize === 'number') {
+        cdpHeap = {
+          heapUsedMb: Math.round((hu.usedSize / (1024 * 1024)) * 10) / 10,
+          heapTotalMb: Math.round((hu.totalSize / (1024 * 1024)) * 10) / 10,
+        };
+      }
+    } catch {}
+  }
+
+  return {
+    ...metrics,
+    consoleErrorCount,
+    failedNetworkCount,
+    ...(deep ? { deep: true, ...(cdpPerf ? { cdpPerf } : {}), ...(cdpHeap ? { cdpHeap } : {}) } : {}),
+  };
+}
+
+async function executeCompiledWorkflow(payload: Record<string, unknown>): Promise<unknown> {
+  const startedAt = Date.now();
+  const db = getDrishtiDb();
+  const workflowId = typeof payload.workflowId === 'number' ? payload.workflowId : undefined;
+  const autoHeal = Boolean(payload.autoHeal);
+  let steps: LearnedStepRow[] = Array.isArray(payload.steps) ? (payload.steps as LearnedStepRow[]) : [];
+  let record: { id?: number; domain?: string; successCount: number; failCount: number; goalSample?: string } | null = null;
+
+  if (workflowId !== undefined && db) {
+    const found = await db.learnedWorkflows.get(workflowId);
+    if (!found) {
+      return { ok: false, error: `Learned workflow #${workflowId} not found`, tokensUsed: 0, ms: Date.now() - startedAt };
+    }
+    record = found;
+    steps = (found.steps || []).map((s) => ({ ...s }));
+  }
+
+  if (!steps.length) {
+    return { ok: false, error: 'Workflow has no steps to replay', tokensUsed: 0, ms: Date.now() - startedAt };
+  }
+
+  const explicitTabId = typeof payload.tabId === 'number' ? payload.tabId : undefined;
+  const tabId =
+    explicitTabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (!tabId) {
+    return { ok: false, error: 'No target tab available for replay', tokensUsed: 0, ms: Date.now() - startedAt };
+  }
+
+  // Only inspect LLM config when autoHeal is explicitly enabled (default false = strictly 0 tokens)
+  let healCfg: { provider: LlmProvider; apiKey: string; model?: string; baseUrl?: string } | null = null;
+  if (autoHeal) {
+    const llmCfg = await chrome.storage.local.get(['llmProvider', 'llmApiKeyEnc', 'llmApiKey', 'llmModel', 'llmBaseUrl']);
+    const provider = String(llmCfg.llmProvider || 'mcp') as LlmProvider;
+    const apiKey = await decryptSecret(String(llmCfg.llmApiKeyEnc || llmCfg.llmApiKey || ''));
+    const hasBrain =
+      provider === 'ollama' ||
+      ((provider === 'gemini' || provider === 'openai' || provider === 'groq' || provider === 'mistral' || provider === 'cohere') &&
+        Boolean(apiKey.trim()));
+    if (hasBrain) {
+      healCfg = {
+        provider,
+        apiKey,
+        model: typeof llmCfg.llmModel === 'string' ? llmCfg.llmModel : undefined,
+        baseUrl: typeof llmCfg.llmBaseUrl === 'string' ? llmCfg.llmBaseUrl : undefined,
+      };
+    }
+  }
+
+  let healsUsed = 0;
+  let tokensUsed = 0;
+  let stepsModified = false;
+  const stepResults: Array<{ index: number; action: string; ok: boolean; healed?: boolean; error?: string }> = [];
+
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    const mapped = mapCompiledAction(s.action);
+    if (!mapped) {
+      const errMsg = `Unsupported compiled action "${s.action}"`;
+      stepResults.push({ index: i, action: s.action, ok: false, error: errMsg });
+      if (record?.id && db) {
+        await db.learnedWorkflows.update(record.id, { failCount: (record.failCount || 0) + 1, lastUsedAt: Date.now() });
+      }
+      return {
+        ok: false,
+        workflowId,
+        failedStepIndex: i,
+        action: s.action,
+        error: errMsg,
+        healedSteps: healsUsed,
+        tokensUsed,
+        stepResults,
+        ms: Date.now() - startedAt,
+      };
+    }
+
+    const params = buildCompiledStepParams(mapped, s, tabId);
+    try {
+      await handleCommand(mapped, params);
+      stepResults.push({ index: i, action: mapped, ok: true });
+      if (mapped === 'NAVIGATE' || mapped === 'CLICK') {
+        await waitIdle({ tabId, maxWaitMs: 3000 }).catch(() => {});
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (canAttemptHeal(autoHeal, healsUsed, Boolean(healCfg)) && healCfg) {
+        try {
+          const snap = (await getDomSnapshot({ tabId, compact: true, maxElements: 60 })) as {
+            url?: string;
+            title?: string;
+            elements?: Array<{ ref: string; tag: string; text?: string; ariaLabel?: string; placeholder?: string; selector: string; href?: string }>;
+          };
+          const decision = await planNextAction(
+            { ...healCfg, vision: false },
+            {
+              goal: `Heal ONLY failed step ${i + 1} (${mapped}) for workflow "${record?.goalSample || 'replay'}". Original target: selector="${s.selector || ''}", text="${s.text || ''}", url="${s.url || ''}". Error: ${errMsg}. Return the single replacement action.`,
+              url: snap?.url || '',
+              title: snap?.title || '',
+              step: i + 1,
+              maxSteps: steps.length,
+              history: stepResults.map((r) => `step ${r.index + 1}: ${r.action} (${r.ok ? 'ok' : 'fail'})`),
+              elements: snap?.elements || [],
+            }
+          );
+          const healedAction = mapCompiledAction(String(decision.action || ''));
+          if (healedAction) {
+            const p = (decision.params || {}) as Record<string, unknown>;
+            await handleCommand(healedAction, { tabId, ...p });
+            if (s.selector && record?.domain) {
+              await recordFailedSelector(record.domain, s.selector).catch(() => {});
+            }
+            steps = applyHealedStep(steps, i, { action: healedAction, params: p });
+            stepsModified = true;
+            healsUsed += 1;
+            tokensUsed += Number((decision as { tokensUsed?: number }).tokensUsed || 0);
+            stepResults.push({ index: i, action: healedAction, ok: true, healed: true });
+            continue;
+          }
+        } catch (healErr) {
+          const healErrMsg = healErr instanceof Error ? healErr.message : String(healErr);
+          stepResults.push({ index: i, action: mapped, ok: false, error: `${errMsg} (heal failed: ${healErrMsg})` });
+          if (record?.id && db) {
+            await db.learnedWorkflows.update(record.id, { failCount: (record.failCount || 0) + 1, lastUsedAt: Date.now() });
+          }
+          return {
+            ok: false,
+            workflowId,
+            failedStepIndex: i,
+            action: mapped,
+            error: errMsg,
+            healError: healErrMsg,
+            healedSteps: healsUsed,
+            tokensUsed,
+            stepResults,
+            ms: Date.now() - startedAt,
+          };
+        }
+      }
+
+      stepResults.push({ index: i, action: mapped, ok: false, error: errMsg });
+      if (record?.id && db) {
+        await db.learnedWorkflows.update(record.id, { failCount: (record.failCount || 0) + 1, lastUsedAt: Date.now() });
+      }
+      return {
+        ok: false,
+        workflowId,
+        failedStepIndex: i,
+        action: mapped,
+        error: errMsg,
+        healedSteps: healsUsed,
+        tokensUsed,
+        stepResults,
+        ms: Date.now() - startedAt,
+      };
+    }
+  }
+
+  if (record?.id && db) {
+    await db.learnedWorkflows.update(record.id, {
+      successCount: (record.successCount || 0) + 1,
+      lastUsedAt: Date.now(),
+      ...(stepsModified ? { steps } : {}),
+    });
+  }
+
+  return {
+    ok: true,
+    workflowId,
+    goalSample: record?.goalSample,
+    stepsExecuted: stepResults.length,
+    healedSteps: healsUsed,
+    stepsUpdated: stepsModified,
+    tokensUsed,
+    stepResults,
+    ms: Date.now() - startedAt,
+  };
+}
+
+async function smartExtract(payload: Record<string, unknown>): Promise<unknown> {
+  const startedAt = Date.now();
+  const tabId = payload.tabId as number | undefined;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (!target) throw new Error('No active tab');
+
+  const mode = String(payload.mode || 'auto').toLowerCase() as 'auto' | ExtractStrategy;
+  const maxItems = Math.min(Math.max(Number(payload.maxItems ?? 25) || 25, 1), 100);
+  const maxChars = Math.min(Math.max(Number(payload.maxChars ?? 6000) || 6000, 500), 24000);
+
+  const pageDataRes = await chrome.scripting.executeScript({
+    target: { tabId: target },
+    args: [maxItems, maxChars],
+    func: (limit: number, charCap: number) => {
+      const jsonLdRaw = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
+        .slice(0, 8)
+        .map((s) => s.textContent || '');
+      const hydrationRaw = ['__NEXT_DATA__', '__INITIAL_STATE__', '__NUXT__']
+        .map((id) => {
+          const el = document.getElementById(id);
+          return el ? { id, raw: el.textContent || '' } : null;
+        })
+        .filter(Boolean) as Array<{ id: string; raw: string }>;
+
+      const tables = Array.from(document.querySelectorAll('table'))
+        .slice(0, 3)
+        .map((tbl) => {
+          const headers = Array.from(tbl.querySelectorAll('thead th, tr:first-child th'))
+            .map((h) => (h.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          const rows = Array.from(tbl.querySelectorAll('tbody tr, tr'))
+            .slice(0, limit)
+            .map((tr) => {
+              const cells = Array.from(tr.querySelectorAll('td')).map((td) =>
+                (td.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160)
+              );
+              if (!cells.length) return null;
+              if (headers.length === cells.length) {
+                const obj: Record<string, string> = {};
+                headers.forEach((h, i) => {
+                  obj[h || `col_${i + 1}`] = cells[i];
+                });
+                return obj;
+              }
+              return cells;
+            })
+            .filter(Boolean);
+          return { headers, rows };
+        })
+        .filter((t) => t.rows.length > 0);
+
+      // Repeated sibling card detector (>= 3 cards with real content, skipping nav/header/footer chrome)
+      const cardCandidates: Array<{ selector: string; items: Array<Record<string, string>> }> = [];
+      const SKIP_CHROME = 'nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"], #navbar, #nav-main, #navFooter, .navLeftFooter';
+      const containers = Array.from(document.querySelectorAll('main, [role="main"], section, ul, ol, div')).slice(0, 350);
+      for (const c of containers) {
+        if (c.closest(SKIP_CHROME)) continue;
+        const kids = Array.from(c.children).filter((k) => {
+          const tag = k.tagName.toLowerCase();
+          return !['script', 'style', 'noscript', 'br', 'hr'].includes(tag);
+        });
+        if (kids.length < 3 || kids.length > 120) continue;
+        const firstTag = kids[0].tagName;
+        const sameTag = kids.filter((k) => k.tagName === firstTag);
+        if (sameTag.length < 3) continue;
+        const items = sameTag
+          .slice(0, limit)
+          .map((el) => {
+            const titleEl = el.querySelector('h1,h2,h3,h4,[class*="title"],[class*="name"],a');
+            const linkEl = el.querySelector('a[href]') as HTMLAnchorElement | null;
+            const imgEl = el.querySelector('img[src]') as HTMLImageElement | null;
+            const priceEl = el.querySelector('[class*="price"],[data-price]');
+            const title = (titleEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+            const rawUrl = linkEl?.href || '';
+            const rawImg = imgEl?.src || '';
+            const price = (priceEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+            const url = rawUrl && !/^(javascript:|mailto:|tel:|data:|#)/i.test(rawUrl.trim()) ? rawUrl : '';
+            const image =
+              rawImg &&
+              /^https?:/i.test(rawImg) &&
+              !/(spacer\.png|blank\.gif|pixel\.gif|1x1|\/avatar\/|data:image\/svg|youtubeicon|w=\d+&blur=|transparent\.png|loading\.gif)/i.test(rawImg)
+                ? rawImg
+                : '';
+            const rec: Record<string, string> = {};
+            if (title) rec.title = title;
+            if (price) rec.price = price;
+            if (url) rec.url = url;
+            if (image) rec.image = image;
+            return rec;
+          })
+          .filter(
+            (rec) =>
+              Object.keys(rec).length >= 2 &&
+              (Boolean(rec.price) || Boolean(rec.image) || (rec.title || '').length >= 20)
+          );
+        if (items.length >= 3) {
+          const sel = c.id
+            ? `#${c.id} > ${firstTag.toLowerCase()}`
+            : `${c.tagName.toLowerCase()} > ${firstTag.toLowerCase()}`;
+          cardCandidates.push({ selector: sel, items });
+        }
+      }
+      cardCandidates.sort((a, b) => b.items.length - a.items.length);
+
+      const og: Record<string, string> = {};
+      document.querySelectorAll('meta[property^="og:"], meta[name="description"]').forEach((m) => {
+        const key = m.getAttribute('property') || m.getAttribute('name') || '';
+        const val = m.getAttribute('content') || '';
+        if (key && val) og[key] = val.slice(0, 240);
+      });
+
+      // Extract clean article markdown directly inside the page context (real DOM, zero SW errors)
+      let articleMarkdown = '';
+      try {
+        const pickTxt = (sel: string) =>
+          (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+        const keyDetails: string[] = [];
+        const pTitle = pickTxt('#productTitle') || pickTxt('[itemprop="name"]') || pickTxt('h1');
+        const pPrice = pickTxt('[itemprop="price"]') || pickTxt('.priceToPay .a-offscreen') || pickTxt('#corePriceDisplay_desktop_feature_div .a-price-whole');
+        const pMrp = pickTxt('.basisPrice .a-offscreen');
+        const pRating = pickTxt('#acrPopover .a-icon-alt') || pickTxt('[itemprop="ratingValue"]');
+        const pAvail = pickTxt('#availability span') || pickTxt('[itemprop="availability"]');
+        if (pTitle) keyDetails.push(`- **Title:** ${pTitle}`);
+        if (pPrice) keyDetails.push(`- **Price:** ${pPrice}`);
+        if (pMrp) keyDetails.push(`- **MRP:** ${pMrp}`);
+        if (pRating) keyDetails.push(`- **Rating:** ${pRating}`);
+        if (pAvail) keyDetails.push(`- **Availability:** ${pAvail}`);
+
+        const root =
+          (document.querySelector('article, main, [role="main"], #dp-container, #centerCol') as HTMLElement | null) ||
+          document.body;
+        const clone = root.cloneNode(true) as HTMLElement;
+        clone
+          .querySelectorAll('script, style, noscript, svg, iframe, nav, header, footer, [role="navigation"], #navbar, #nav-main, #navFooter')
+          .forEach((n) => n.remove());
+        const lines: string[] = keyDetails.length ? ['## Key Details', ...keyDetails, ''] : [];
+        clone.querySelectorAll('h1,h2,h3,h4,p,li,tr').forEach((el) => {
+          const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!text || text.length < 3) return;
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'h1') lines.push(`# ${text}`);
+          else if (tag === 'h2') lines.push(`## ${text}`);
+          else if (tag === 'h3' || tag === 'h4') lines.push(`### ${text}`);
+          else if (tag === 'li') lines.push(`- ${text}`);
+          else if (tag === 'tr') {
+            const cells = Array.from(el.querySelectorAll('th,td'))
+              .map((c) => (c.textContent || '').replace(/\s+/g, ' ').trim())
+              .filter(Boolean);
+            if (cells.length >= 2) lines.push(`| ${cells.join(' | ')} |`);
+          } else {
+            lines.push(text);
+          }
+        });
+        const seen = new Set<string>();
+        articleMarkdown = lines
+          .filter((l) => {
+            if (!l) return true;
+            if (seen.has(l)) return false;
+            seen.add(l);
+            return true;
+          })
+          .join('\n')
+          .slice(0, charCap);
+      } catch {
+        articleMarkdown = '';
+      }
+
+      return {
+        url: window.location.href,
+        hostname: window.location.hostname,
+        title: document.title,
+        jsonLdRaw,
+        hydrationRaw,
+        tables,
+        bestCards: cardCandidates[0] || null,
+        og,
+        articleMarkdown,
+      };
+    },
+  });
+
+  const pd = pageDataRes[0]?.result as
+    | {
+        url: string;
+        hostname: string;
+        title: string;
+        jsonLdRaw: string[];
+        hydrationRaw: Array<{ id: string; raw: string }>;
+        tables: Array<{ headers: string[]; rows: unknown[] }>;
+        bestCards: { selector: string; items: Array<Record<string, string>> } | null;
+        og: Record<string, string>;
+        articleMarkdown: string;
+      }
+    | undefined;
+  if (!pd) throw new Error('Failed to inspect page for smart extraction');
+
+  const cachedRecipe = await getSmartExtractRecipe(pd.hostname);
+
+  // Detect live data API endpoints from captured network logs
+  let detectedApis: Array<{ url: string; method: string; status: number }> = [];
+  try {
+    const net = (await getNetworkLogs({ tabId: target })) as {
+      requests?: Array<{ url?: string; method?: string; status?: number; contentType?: string; failed?: boolean }>;
+    };
+    detectedApis = extractDataApisFromRequests(net?.requests || []);
+  } catch {}
+
+  const candidates: Array<{
+    strategy: ExtractStrategy;
+    score: number;
+    data: unknown;
+    itemCount?: number;
+    selector?: string;
+    apiPattern?: string;
+  }> = [];
+
+  if (mode === 'auto' || mode === 'jsonld') {
+    const parsed = sortJsonLdByPriority(flattenJsonLd(pd.jsonLdRaw.map(parseJsonScriptSafely).filter(Boolean)));
+    if (parsed.length > 0) {
+      candidates.push({
+        strategy: 'jsonld',
+        score: scoreJsonLdItems(parsed) + (cachedRecipe?.strategy === 'jsonld' ? 6 : 0),
+        data: parsed.slice(0, maxItems),
+        itemCount: parsed.length,
+      });
+    }
+  }
+
+  if (mode === 'auto' || mode === 'hydration') {
+    const parsedHydration = pd.hydrationRaw
+      .map((h) => ({ id: h.id, data: parseJsonScriptSafely(h.raw) }))
+      .filter((h) => h.data !== null);
+    if (parsedHydration.length > 0) {
+      candidates.push({
+        strategy: 'hydration',
+        score: 52 + (cachedRecipe?.strategy === 'hydration' ? 8 : 0),
+        data: parsedHydration.map((h) => ({
+          id: h.id,
+          keys: h.data && typeof h.data === 'object' ? Object.keys(h.data as Record<string, unknown>).slice(0, 20) : [],
+          preview: JSON.stringify(h.data).slice(0, 1200),
+        })),
+        itemCount: parsedHydration.length,
+      });
+    }
+  }
+
+  if ((mode === 'auto' || mode === 'api') && detectedApis.length > 0) {
+    candidates.push({
+      strategy: 'api',
+      score: mode === 'api' ? 95 : 58 + (cachedRecipe?.strategy === 'api' ? 12 : 0),
+      data: detectedApis,
+      itemCount: detectedApis.length,
+      apiPattern: detectedApis[0]?.url.split('?')[0],
+    });
+  }
+
+  if ((mode === 'auto' || mode === 'table') && pd.tables.length > 0) {
+    const bestTable = pd.tables[0];
+    candidates.push({
+      strategy: 'table',
+      score: scoreExtractedItems(bestTable.rows) + (cachedRecipe?.strategy === 'table' ? 10 : 0),
+      data: bestTable.rows.slice(0, maxItems),
+      itemCount: bestTable.rows.length,
+    });
+  }
+
+  if ((mode === 'auto' || mode === 'cards') && pd.bestCards) {
+    const cleanedItems = pd.bestCards.items
+      .map((item) => {
+        const next = { ...item };
+        if (next.image && isPlaceholderImageUrl(next.image)) delete next.image;
+        if (next.url && !isUsableLinkUrl(next.url)) delete next.url;
+        return next;
+      })
+      .filter((item) => Object.keys(item).length >= 2);
+    if (cleanedItems.length >= 3) {
+      candidates.push({
+        strategy: 'cards',
+        score: scoreExtractedItems(cleanedItems) + (cachedRecipe?.strategy === 'cards' ? 10 : 0),
+        data: cleanedItems.slice(0, maxItems),
+        itemCount: cleanedItems.length,
+        selector: pd.bestCards.selector,
+      });
+    }
+  }
+
+  let winner = mode === 'auto' ? pickBestCandidate(candidates) : candidates.find((c) => c.strategy === mode) || null;
+
+  // Fallback to clean page-context Markdown for articles/docs/blogs or when requested
+  if (!winner || mode === 'article' || (mode === 'auto' && winner.score < 50)) {
+    const md = String(pd.articleMarkdown || '').trim();
+    if (md.length >= 60) {
+      winner = {
+        strategy: 'article',
+        score: 70,
+        data: {
+          title: pd.title,
+          og: Object.keys(pd.og || {}).length ? pd.og : undefined,
+          markdown: md,
+        },
+      };
+    }
+  }
+
+  if (!winner) {
+    winner = {
+      strategy: 'article',
+      score: 10,
+      data: { title: pd.title, og: pd.og },
+    };
+  }
+
+  await saveSmartExtractRecipe(pd.hostname, winner.strategy, {
+    selector: winner.selector,
+    apiPattern: winner.apiPattern,
+  });
+
+  return {
+    ok: true,
+    url: pd.url,
+    strategy: winner.strategy,
+    confidence: Math.round(winner.score),
+    cachedRecipeUsed: Boolean(cachedRecipe && cachedRecipe.strategy === winner.strategy),
+    detectedApis,
+    itemCount: winner.itemCount,
+    data: winner.data,
+    ms: Date.now() - startedAt,
+  };
 }
 
 async function webmcpDiscover(payload: Record<string, unknown>): Promise<unknown> {

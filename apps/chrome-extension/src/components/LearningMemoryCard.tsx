@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Brain, RefreshCw, ShieldAlert, Sparkles, Trash2, UserCheck } from 'lucide-react';
+import { Brain, Play, RefreshCw, ShieldAlert, Sparkles, Trash2, UserCheck } from 'lucide-react';
 import { getDrishtiDb, type FailedSelectorRecord, type LearnedWorkflowRecord, type UserPreferenceRecord } from '../utils/drishti-db';
 import { getLearnedMemoryStats } from '../utils/self-learning-memory';
 
@@ -13,6 +13,9 @@ export const LearningMemoryCard: React.FC = () => {
   const [recentWorkflows, setRecentWorkflows] = useState<LearnedWorkflowRecord[]>([]);
   const [recentAvoided, setRecentAvoided] = useState<FailedSelectorRecord[]>([]);
   const [prefs, setPrefs] = useState<UserPreferenceRecord[]>([]);
+  const [replayingId, setReplayingId] = useState<number | null>(null);
+  const [autoHeal, setAutoHeal] = useState(false);
+  const [replayStatus, setReplayStatus] = useState<Record<number, { ok: boolean; label: string }>>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -48,6 +51,45 @@ export const LearningMemoryCard: React.FC = () => {
     await loadData();
   };
 
+  const handleReplay = async (id?: number) => {
+    if (typeof id !== 'number') return;
+    setReplayingId(id);
+    setReplayStatus((prev) => ({
+      ...prev,
+      [id]: { ok: true, label: autoHeal ? 'Replaying (auto-heal)...' : 'Replaying (0 tok)...' },
+    }));
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: 'REPLAY_COMPILED_WORKFLOW',
+        payload: { workflowId: id, autoHeal },
+      })) as { ok?: boolean; ms?: number; healedSteps?: number; failedStepIndex?: number; error?: string } | undefined;
+      if (res?.ok) {
+        const healedCount = Number(res.healedSteps || 0);
+        setReplayStatus((prev) => ({
+          ...prev,
+          [id]: {
+            ok: true,
+            label: healedCount > 0 ? `Healed ${healedCount} step · ${res.ms ?? 0}ms` : `OK · 0 tok · ${res.ms ?? 0}ms`,
+          },
+        }));
+      } else {
+        const label =
+          typeof res?.failedStepIndex === 'number'
+            ? `Failed step ${res.failedStepIndex + 1}`
+            : res?.error || 'Replay failed';
+        setReplayStatus((prev) => ({ ...prev, [id]: { ok: false, label } }));
+      }
+      await loadData();
+    } catch (err) {
+      setReplayStatus((prev) => ({
+        ...prev,
+        [id]: { ok: false, label: err instanceof Error ? err.message : 'Replay failed' },
+      }));
+    } finally {
+      setReplayingId(null);
+    }
+  };
+
   return (
     <div className="card-linear rounded-2xl p-6 space-y-5">
       <div className="border-b border-slate-800/80 pb-4 flex flex-wrap items-center justify-between gap-2">
@@ -61,6 +103,18 @@ export const LearningMemoryCard: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <label
+            title="Allow up to 1 targeted LLM call per failed step during replay and save healed selector to Dexie"
+            className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-900/80 border border-slate-700/80 text-[10px] font-semibold text-slate-300 cursor-pointer select-none"
+          >
+            <input
+              type="checkbox"
+              checked={autoHeal}
+              onChange={(e) => setAutoHeal(e.target.checked)}
+              className="accent-emerald-500 w-3 h-3"
+            />
+            <span>Auto-Heal</span>
+          </label>
           <button
             type="button"
             onClick={() => void loadData()}
@@ -132,14 +186,43 @@ export const LearningMemoryCard: React.FC = () => {
             <p className="text-slate-500 text-[10px]">No workflows saved yet. Complete any autonomous task to start learning.</p>
           ) : (
             <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-              {recentWorkflows.map((w) => (
-                <div key={w.id} className="p-2 rounded-lg bg-[#060a12] border border-slate-800/80 space-y-0.5">
-                  <div className="text-slate-200 font-semibold truncate">{w.goalSample}</div>
-                  <div className="text-[9px] font-mono text-slate-400">
-                    {w.domain || 'global'} · ok:{w.successCount} · {w.steps.length} steps
+              {recentWorkflows.map((w) => {
+                const status = typeof w.id === 'number' ? replayStatus[w.id] : undefined;
+                const isRunning = typeof w.id === 'number' && replayingId === w.id;
+                return (
+                  <div key={w.id} className="p-2 rounded-lg bg-[#060a12] border border-slate-800/80 space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-slate-200 font-semibold truncate">{w.goalSample}</div>
+                        <div className="text-[9px] font-mono text-slate-400">
+                          {w.domain || 'global'} · ok:{w.successCount} · {w.steps.length} steps
+                        </div>
+                      </div>
+                      {typeof w.id === 'number' && w.steps.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleReplay(w.id)}
+                          disabled={isRunning || replayingId !== null}
+                          title="Replay compiled steps with 0 LLM tokens"
+                          className="shrink-0 inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-emerald-950/60 hover:bg-emerald-900/70 disabled:opacity-50 border border-emerald-500/40 text-[9px] font-bold text-emerald-300 transition"
+                        >
+                          <Play className="w-2.5 h-2.5" />
+                          <span>{isRunning ? 'Run' : '0 tok'}</span>
+                        </button>
+                      )}
+                    </div>
+                    {status && (
+                      <div
+                        className={`text-[9px] font-mono truncate ${
+                          status.ok ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {status.label}
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

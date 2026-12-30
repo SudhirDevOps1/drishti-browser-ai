@@ -321,20 +321,74 @@ Commands:
       }
 
       case 'dom': {
-        const res = await executeBridgeCommand('GET_DOM_SNAPSHOT');
+        const allFrames = args.includes('--all-frames');
+        const res = await executeBridgeCommand('GET_DOM_SNAPSHOT', allFrames ? { allFrames: true } : {});
         printOut(res);
         break;
       }
 
       case 'axtree': {
-        const maxNodes = args[1] ? parseInt(args[1], 10) : 120;
-        const res = await executeBridgeCommand('AXTREE', { maxNodes: Number.isFinite(maxNodes) && maxNodes > 0 ? Math.min(maxNodes, 3000) : 120 });
+        const pierce = args.includes('--pierce');
+        const numArg = args.slice(1).find((a) => !a.startsWith('--'));
+        const maxNodes = numArg ? parseInt(numArg, 10) : 120;
+        const res = await executeBridgeCommand('AXTREE', {
+          maxNodes: Number.isFinite(maxNodes) && maxNodes > 0 ? Math.min(maxNodes, 3000) : 120,
+          ...(pierce ? { pierce: true } : {}),
+        });
+        printOut(res);
+        break;
+      }
+
+      case 'vitals': {
+        const tabIdx = args.indexOf('--tab');
+        const tabId = tabIdx >= 0 && args[tabIdx + 1] ? parseInt(args[tabIdx + 1], 10) : undefined;
+        const deep = args.includes('--deep');
+        const res = await executeBridgeCommand('GET_PERF_VITALS', {
+          ...(Number.isFinite(tabId) ? { tabId } : {}),
+          ...(deep ? { deep: true } : {}),
+        });
+        printOut(res);
+        break;
+      }
+
+      case 'replay_workflow': {
+        const id = args[1] ? parseInt(args[1], 10) : NaN;
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new Error('Usage: drishti-exec.mjs replay_workflow <workflowId> [--auto-heal] [--tab <tabId>]');
+        }
+        const tabIdx = args.indexOf('--tab');
+        const tabId = tabIdx >= 0 && args[tabIdx + 1] ? parseInt(args[tabIdx + 1], 10) : undefined;
+        const autoHeal = args.includes('--auto-heal');
+        const res = await executeBridgeCommand('REPLAY_COMPILED_WORKFLOW', {
+          workflowId: id,
+          ...(autoHeal ? { autoHeal: true } : {}),
+          ...(Number.isFinite(tabId) ? { tabId } : {}),
+        });
         printOut(res);
         break;
       }
 
       case 'extract_structured': {
         const res = await executeBridgeCommand('EXTRACT_STRUCTURED');
+        printOut(res);
+        break;
+      }
+
+      case 'smart_extract': {
+        const modeIdx = args.indexOf('--mode');
+        const mode = modeIdx >= 0 && args[modeIdx + 1] ? args[modeIdx + 1] : 'auto';
+        const tabIdx = args.indexOf('--tab');
+        const tabId = tabIdx >= 0 && args[tabIdx + 1] ? parseInt(args[tabIdx + 1], 10) : undefined;
+        const maxIdx = args.indexOf('--max');
+        const maxItems = maxIdx >= 0 && args[maxIdx + 1] ? parseInt(args[maxIdx + 1], 10) : undefined;
+        const mcIdx = args.indexOf('--max-chars');
+        const maxChars = mcIdx >= 0 && args[mcIdx + 1] ? parseInt(args[mcIdx + 1], 10) : undefined;
+        const res = await executeBridgeCommand('SMART_EXTRACT', {
+          mode,
+          ...(Number.isFinite(tabId) ? { tabId } : {}),
+          ...(Number.isFinite(maxItems) ? { maxItems } : {}),
+          ...(Number.isFinite(maxChars) ? { maxChars } : {}),
+        });
         printOut(res);
         break;
       }
@@ -534,6 +588,8 @@ Commands:
           wait_download: 'WAIT_DOWNLOAD', download: 'DOWNLOAD_MEDIA',
           axtree: 'AXTREE', webmcp_discover: 'WEBMCP_DISCOVER',
           webmcp_call: 'WEBMCP_CALL', extract_structured: 'EXTRACT_STRUCTURED',
+          smart_extract: 'SMART_EXTRACT', vitals: 'GET_PERF_VITALS',
+          replay_workflow: 'REPLAY_COMPILED_WORKFLOW',
           capture_api: 'CAPTURE_API',
         };
         const results = [];
@@ -564,6 +620,9 @@ Commands:
           }
           const { action: _a, params: rawParams, saveAs: _s, saveTo: rawSaveTo, expect: stepExpect, ...rest } = step;
           const params = interpolate({ ...rest, ...(rawParams || {}) });
+          if (typeof params.tabId === 'string' && /^\d+$/.test(params.tabId.trim())) {
+            params.tabId = Number.parseInt(params.tabId.trim(), 10);
+          }
           const saveToPath = typeof rawSaveTo === 'string' && rawSaveTo.trim() ? interpolate(rawSaveTo.trim()) : '';
           if (!params.tabId && activeBatchTabId) params.tabId = activeBatchTabId;
           const t0 = Date.now();
@@ -576,7 +635,10 @@ Commands:
               activeBatchTabId = params.tabId;
             }
             if (step.saveAs) {
-              const captured = r.value ?? r.url ?? r.filename ?? r.content ?? r.text ?? r.markdown ?? r.compactText ?? r.tabId ?? '';
+              const captured =
+                action === 'new_tab' && typeof r.tabId === 'number'
+                  ? r.tabId
+                  : r.value ?? r.url ?? r.filename ?? r.content ?? r.text ?? r.markdown ?? r.compactText ?? r.tabId ?? '';
               vars[step.saveAs] = typeof captured === 'string' ? captured : JSON.stringify(captured);
             }
             const ms = Date.now() - t0;

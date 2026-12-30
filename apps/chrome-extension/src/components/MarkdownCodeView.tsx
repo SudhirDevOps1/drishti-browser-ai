@@ -156,8 +156,30 @@ function CodeBlockCard({ lang, code }: { lang: string; code: string }) {
   );
 }
 
+export function stripMarkdownInline(text: string): string {
+  return String(text || '')
+    .replace(/\[UNTRUSTED_PAGE_CONTENT[^\]]*\]/gi, '')
+    .replace(/\[\/UNTRUSTED_PAGE_CONTENT[^\]]*\]/gi, '')
+    .replace(/```[\s\S]*?```/g, ' [code] ')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function sanitizeMemoryLine(text: string): string {
+  return String(text || '')
+    .replace(/\[UNTRUSTED_PAGE_CONTENT[^\]]*\]/gi, '')
+    .replace(/\[\/UNTRUSTED_PAGE_CONTENT[^\]]*\]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const inlineRx = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
+  const inlineRx = /(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
   const nodes: React.ReactNode[] = [];
   let last = 0;
   let key = 0;
@@ -165,7 +187,24 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
   while ((m = inlineRx.exec(text)) !== null) {
     if (m.index > last) nodes.push(text.slice(last, m.index));
     const tok = m[0];
-    if (tok.startsWith('**') && tok.endsWith('**')) {
+    if (tok.startsWith('[') && tok.includes('](') && tok.endsWith(')')) {
+      const lm = tok.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (lm) {
+        nodes.push(
+          <a
+            key={key++}
+            href={lm[2]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-cyan-300 underline underline-offset-2 hover:text-cyan-200"
+          >
+            {lm[1]}
+          </a>
+        );
+      } else {
+        nodes.push(tok);
+      }
+    } else if (tok.startsWith('**') && tok.endsWith('**')) {
       nodes.push(
         <strong key={key++} className="font-bold text-white">
           {tok.slice(2, -2)}
@@ -202,7 +241,16 @@ function renderProseBlock(text: string): React.ReactNode[] {
         </div>
       );
     }
-    const bulletMatch = trimmed.match(/^([*\-•]|\d+\.)\s+(.+)$/);
+    const numberedMatch = trimmed.match(/^(\d+\.)\s+(.+)$/);
+    if (numberedMatch) {
+      return (
+        <div key={idx} className="flex items-start gap-1.5 pl-1">
+          <span className="text-cyan-400 font-semibold tabular-nums shrink-0">{numberedMatch[1]}</span>
+          <span>{renderInlineMarkdown(numberedMatch[2])}</span>
+        </div>
+      );
+    }
+    const bulletMatch = trimmed.match(/^([*\-•])\s+(.+)$/);
     if (bulletMatch) {
       return (
         <div key={idx} className="flex items-start gap-1.5 pl-1">

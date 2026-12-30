@@ -82,6 +82,7 @@ describe('Tool Dispatch & Registry Parity', () => {
       browser_evaluate: 'EVALUATE',
       browser_read: 'READ_PAGE',
       browser_grep: 'GREP_PAGE',
+      browser_smart_extract: 'SMART_EXTRACT',
       browser_get_links: 'GET_LINKS',
       browser_find_element: 'FIND_ELEMENT',
       browser_get_tables: 'GET_TABLES',
@@ -97,6 +98,7 @@ describe('Tool Dispatch & Registry Parity', () => {
       browser_console: 'GET_CONSOLE_LOGS',
       browser_get_errors: 'GET_CONSOLE_LOGS',
       browser_network_inspect: 'GET_NETWORK_LOGS',
+      browser_vitals: 'GET_PERF_VITALS',
       browser_print_pdf: 'PRINT_PDF',
     };
 

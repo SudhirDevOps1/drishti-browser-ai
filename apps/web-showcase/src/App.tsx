@@ -164,7 +164,7 @@ const PACKAGES = [
   { name: '@drishti/visual-engine',     role: 'Viewport Capture & Visual Diffing',    color: 'violet' },
   { name: '@drishti/browser-core',      role: 'Controller, Observer & Action Exec',   color: 'cyan' },
   { name: '@drishti/workflow-engine',   role: 'Task Queue & Multi-Step Orchestration',color: 'amber' },
-  { name: '@drishti/mcp-tools',         role: '51 MCP Tool Definitions (stdio)',      color: 'sky' },
+  { name: '@drishti/mcp-tools',         role: '71 MCP Tool Definitions (20 core)',    color: 'sky' },
 ];
 
 const CHANNELS = [
@@ -290,12 +290,12 @@ const TERMINAL_LINES = [
   { delay: 450,  text: '✓ 847 packages resolved', color: 'text-emerald-400' },
   { delay: 900,  text: '$ pnpm -r run build', color: 'text-cyan-300' },
   { delay: 1400, text: '✓ @drishti/shared-types & core packages built', color: 'text-slate-400' },
-  { delay: 1900, text: '✓ @drishti-browser-ai/mcp-server (51 tools) built', color: 'text-slate-400' },
+  { delay: 1900, text: '✓ @drishti-browser-ai/mcp-server (71 tools) built', color: 'text-slate-400' },
   { delay: 2400, text: '✓ chrome-extension: tsc --noEmit + vite build', color: 'text-emerald-400' },
   { delay: 2900, text: '$ pnpm test', color: 'text-cyan-300' },
   { delay: 3300, text: '✓ 56/56 unit tests passed (10 files)', color: 'text-emerald-400' },
   { delay: 3750, text: '$ pnpm test:e2e', color: 'text-cyan-300' },
-  { delay: 4200, text: '✓ 4/4 Playwright Chromium E2E passed', color: 'text-emerald-400' },
+  { delay: 4200, text: '✓ 6/6 Playwright Chromium E2E checks passed', color: 'text-emerald-400' },
   { delay: 4650, text: '🚀 All checks green — v' + data.version + ' live!', color: 'text-cyan-200' },
 ];
 
@@ -806,7 +806,7 @@ export function App() {
   const autoInstallPrompt = `<DRISHTI_AUTO_INSTALL>
 Set up Drishti Browser AI (दृष्टि) so you can control my Chrome/Brave/Edge browser via MCP:
 1. Check if Drishti Browser AI is already installed locally (look for apps/mcp-server/dist/index.js). Only clone ${data.repoUrl}.git into a dedicated tools folder (NOT inside my current project) if missing, then run: pnpm install && pnpm -r run build
-2. Inside the Drishti folder, run: pnpm native:install && pnpm setup:agent -- --client ${installClient} (registers Native Messaging for Chrome/Brave/Edge/Chromium, 51 MCP tools with DRISHTI_LAZY_TOOLS=1, and drishti-browser-agent/SKILL.md — zero auth token or manual bridge needed)
+2. Inside the Drishti folder, run: pnpm native:install && pnpm setup:agent -- --client ${installClient} (registers Native Messaging for Chrome/Brave/Edge/Chromium on Windows/macOS/Linux, 71 MCP tools with DRISHTI_LAZY_TOOLS=1, and drishti-browser-agent/SKILL.md — zero auth token or manual bridge needed)
 3. Delete any temporary setup files; if freshly cloned solely for runtime use, remove non-runtime folders (apps/web-showcase, tests) after building.
 4. Tell me to reload extension-ready-to-install/ once in chrome://extensions (or brave://extensions) and confirm it auto-connects.
 </DRISHTI_AUTO_INSTALL>`;

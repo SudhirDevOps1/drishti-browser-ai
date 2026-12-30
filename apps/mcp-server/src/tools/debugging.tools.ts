@@ -26,6 +26,11 @@ const NetworkInspectSchema = z.object({
   filter: z.string().optional().describe('Optional URL substring or regex string to filter requests.'),
 });
 
+const VitalsSchema = z.object({
+  tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
+  deep: z.boolean().optional().describe('Include CDP Performance.getMetrics, Runtime.getHeapUsage, long tasks (>50ms), and top 5 slowest resources. Default: false.'),
+});
+
 const AuditSchema = z.object({
   last: z.number().int().min(1).max(500).optional().describe('Deprecated alias for limit (default 50, max 500).'),
   limit: z.number().int().min(1).max(500).optional().describe('Number of recent entries to return (default 50, max 500).'),
@@ -80,6 +85,19 @@ export const DEBUGGING_TOOLS = [
     },
   },
   {
+    name: 'browser_vitals',
+    description:
+      'Returns lightweight Web Vitals & performance diagnostics (TTFB, FCP, LCP, CLS, DOM nodes, transfer KB, JS heap, console/network error counts) in ~80-120 tokens. Pass deep:true for CDP script/layout/style timings, long tasks, and top 5 slow resources.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        tabId: { type: 'number', description: 'Target tab ID.' },
+        deep: { type: 'boolean', description: 'Enable deep CDP profiling metrics (default false).' },
+      },
+      required: [],
+    },
+  },
+  {
     name: 'browser_audit',
     description:
       'Read the local JSONL audit log of MCP tool calls: timestamp, tool, tabId, outcome, durationMs, and error. Supports filtering by tool, outcome, since, and limit.',
@@ -112,6 +130,10 @@ export async function handleDebuggingTool(name: string, args: unknown, bridge: B
     case 'browser_network_inspect': {
       const params = NetworkInspectSchema.parse(args ?? {});
       return ok(await bridge.sendCommand('GET_NETWORK_LOGS', params));
+    }
+    case 'browser_vitals': {
+      const params = VitalsSchema.parse(args ?? {});
+      return ok(await bridge.sendCommand('GET_PERF_VITALS', params));
     }
     case 'browser_audit': {
       const params = AuditSchema.parse(args ?? {});

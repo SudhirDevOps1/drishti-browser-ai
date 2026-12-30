@@ -15,7 +15,7 @@
     "dev": "pnpm --parallel -r run dev",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "node tests/e2e/extension.smoke.mjs",
+    "test:e2e": "node tests/e2e/extension.smoke.mjs && node tests/e2e/fixtures.matrix.mjs",
     "test:live": "node scripts/live-test.mjs",
     "benchmark": "node scripts/benchmark.mjs",
     "lint": "pnpm -r run lint",

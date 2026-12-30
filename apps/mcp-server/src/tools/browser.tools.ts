@@ -29,6 +29,7 @@ const BrowserSnapshotSchema = z.object({
   includeHtml: z.boolean().optional().describe('Include raw HTML in the snapshot.'),
   includeHidden: z.boolean().optional().describe('Include visually hidden elements. Default: false.'),
   compact: z.boolean().optional().describe('Compact output mode. Default: true.'),
+  allFrames: z.boolean().optional().describe('Scan same-origin and cross-origin iframes (refs tagged @fN-eM). Default: false.'),
   maxElements: z.number().int().min(10).max(250).optional().describe('Maximum elements to include (10-250, default 150).'),
 });
 
@@ -65,7 +66,9 @@ const BrowserBridgeHealthSchema = z.object({
 
 const BrowserAxtreeSchema = z.object({
   maxNodes: z.number().int().min(10).max(300).optional().describe('Max semantic nodes (10-300). Default: 120.'),
-  depth: z.number().int().min(2).max(12).optional().describe('Max AXTree depth (2-12). Default: 6.'),
+  depth: z.number().int().min(2).max(24).optional().describe('Max AXTree depth (2-24). Default: 12.'),
+  compact: z.boolean().optional().describe('Return single-line compact text format. Default: false.'),
+  pierce: z.boolean().optional().describe('Also pierce closed Shadow DOM & iframes via CDP DOM.getFlattenedDocument. Default: false.'),
   tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
 });
 
@@ -125,6 +128,7 @@ export const BROWSER_TOOLS = [
         includeHtml: { type: 'boolean', description: 'Include raw HTML in the response.' },
         includeHidden: { type: 'boolean', description: 'Include visually hidden elements. Default: false.' },
         compact: { type: 'boolean', description: 'Compact output mode. Default: true.' },
+        allFrames: { type: 'boolean', description: 'Scan iframes and tag child refs @fN-eM. Default: false.' },
         maxElements: { type: 'number', description: 'Maximum elements to include (10-250, default 150).' },
       },
       required: [],
@@ -211,7 +215,9 @@ export const BROWSER_TOOLS = [
       type: 'object' as const,
       properties: {
         maxNodes: { type: 'number', description: 'Max semantic nodes to return (10-300). Default: 120.' },
-        depth: { type: 'number', description: 'Max AXTree depth (2-12). Default: 6.' },
+        depth: { type: 'number', description: 'Max AXTree depth (2-24). Default: 12.' },
+        compact: { type: 'boolean', description: 'Return compact single-line text format. Default: false.' },
+        pierce: { type: 'boolean', description: 'Pierce closed Shadow DOM & iframes via CDP. Default: false.' },
         tabId: { type: 'number', description: 'Target tab ID. Defaults to active tab.' },
       },
       required: [],

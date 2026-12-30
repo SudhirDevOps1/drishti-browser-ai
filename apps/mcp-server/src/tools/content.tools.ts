@@ -54,6 +54,16 @@ const GrepPageSchema = z.object({
   tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
 });
 
+const SmartExtractSchema = z.object({
+  mode: z
+    .enum(['auto', 'jsonld', 'hydration', 'api', 'table', 'cards', 'article'])
+    .optional()
+    .describe('Extraction strategy (default: auto waterfall picking highest-confidence clean output).'),
+  maxItems: z.number().int().min(1).max(100).optional().describe('Max rows/cards to return (default 25).'),
+  maxChars: z.number().int().min(500).max(24000).optional().describe('Max article markdown chars (default 6000).'),
+  tabId: z.number().int().optional().describe('Target tab ID. Defaults to active tab.'),
+});
+
 // ─── Tool definitions ────────────────────────────────────────────────────────
 
 export const CONTENT_TOOLS = [
@@ -164,6 +174,25 @@ export const CONTENT_TOOLS = [
       required: ['pattern'],
     },
   },
+  {
+    name: 'browser_smart_extract',
+    description:
+      'Auto-detects and extracts the cleanest structured data from any site using a lowest-token waterfall: JSON-LD/hydration JSON -> detected live API JSON endpoints -> tables/repeated cards -> Defuddle clean Markdown. Caches winning domain recipe.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        mode: {
+          type: 'string',
+          enum: ['auto', 'jsonld', 'hydration', 'api', 'table', 'cards', 'article'],
+          description: 'Extraction strategy (default auto).',
+        },
+        maxItems: { type: 'number', description: 'Max items to return (default 25, max 100).' },
+        maxChars: { type: 'number', description: 'Max article markdown chars (default 6000, max 24000).' },
+        tabId: { type: 'number', description: 'Target tab ID.' },
+      },
+      required: [],
+    },
+  },
 ];
 
 // ─── Registration ────────────────────────────────────────────────────────────
@@ -220,6 +249,10 @@ export async function handleContentTool(name: string, args: unknown, bridge: Bri
     case 'browser_grep': {
       const params = GrepPageSchema.parse(args ?? {});
       return ok(await bridge.sendCommand('GREP_PAGE', params));
+    }
+    case 'browser_smart_extract': {
+      const params = SmartExtractSchema.parse(args ?? {});
+      return ok(await bridge.sendCommand('SMART_EXTRACT', params));
     }
     default:
       return undefined;

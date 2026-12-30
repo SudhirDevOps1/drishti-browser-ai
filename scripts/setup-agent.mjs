@@ -80,7 +80,7 @@ description: >-
   Production-grade autonomous browser controller for the user's live Chrome and Brave browser via Drishti Browser AI (दृष्टि). Use whenever the user asks to browse websites, open URLs, search, play media, click buttons, fill forms, download generated assets (e.g. Google Flow), extract data/tables, inspect tabs, or automate web tasks. Supports both Drishti MCP tools (browser_run, browser_click, browser_wait_download) and the unified CLI runner (drishti-exec.mjs).
 ---
 
-# Drishti Browser AI — Agent Protocol (v0.1.4, 51 MCP Tools + BYOK Subagent)
+# Drishti Browser AI — Agent Protocol (v0.1.4, 71 MCP Tools / 20 Core + BYOK Subagent)
 
 ## 1. Transport, Health & Parity
 - **Zero-Token Native Pipe**: Connects automatically via Native Messaging (\`com.drishti.bridge\`) + Named Pipe (\`\\\\.\\pipe\\drishti-bridge\`) across Chrome, Brave, Edge, and Chromium (WebSocket \`ws://127.0.0.1:7483\` is automatic fallback).
@@ -103,7 +103,11 @@ description: >-
 ## 3. Next-Gen Standout Tools (Token-Minimal & 99% Reliable)
 | Capability | MCP Tool / \`browser_run\` Step | CLI Command | Best For |
 |---|---|---|---|
-| **CDP AXTree** | \`browser_axtree\` / \`axtree\` | \`axtree [maxNodes]\` | \`depth: 12\` default, \`compact: true\` single-line \`@axN [role] "name" #id\` (~45% fewer tokens) across Shadow DOM & SPAs; click via \`click({ backendNodeId })\` |
+| **CDP AXTree** | \`browser_axtree\` / \`axtree\` | \`axtree [maxNodes] [--pierce]\` | \`depth: 12\` default, \`compact: true\` single-line \`@axN [role] "name" #id\` (~45% fewer tokens); \`--pierce\` traverses closed Shadow DOM & iframes via CDP |
+| **DOM Snapshot** | \`browser_snapshot\` / \`snapshot\` | \`dom [--all-frames]\` | \`--all-frames\` scans cross-origin iframes with \`@fN-eM\` refs (default \`false\` for 0 extra tokens) |
+| **Web Vitals & Perf** | \`browser_vitals\` | \`vitals [--deep] [--tab <id>]\` | ~90 tok \`TTFB/FCP/LCP/CLS/DOM/JS heap/errors\`; \`--deep\` adds long tasks, top 5 slow resources & CDP \`Performance.getMetrics\` |
+| **0-Token Replay** | \`REPLAY_COMPILED_WORKFLOW\` | \`replay_workflow <id> [--auto-heal]\` | Replays learned Dexie workflow steps with 0 LLM tokens; \`--auto-heal\` caps at 2 targeted repairs & updates Dexie |
+| **Auto-Extract Cascade** | \`browser_smart_extract\` | \`smart_extract [--mode auto\\|jsonld\\|hydration\\|api\\|table\\|cards\\|article] [--max-chars N]\` | Universal lowest-token scraper: priority-sorted JSON-LD (\`Product\`/\`Article\` first) → hydration → noise-free APIs → tables/cards → real-DOM Markdown + recipe cache |
 | **Smart Extractor** | \`browser_extract_structured\` / \`extract_structured\` | \`extract_structured\` | 1-shot \`jsonLd\`, \`openGraph\`, visible \`headings\`, and \`<img>\`/\`<video>\` URLs |
 | **Live API Capture** | \`browser_capture_api\` / \`capture_api\` | \`capture_api <pattern> [ms]\` | Intercept XHR/Fetch JSON via \`Network.getResponseBody\` without DOM scraping |
 | **WebMCP** | \`browser_webmcp_discover\` / \`browser_webmcp_call\` | \`webmcp_discover\` / \`webmcp_call <name> [json]\` | Discover & invoke native \`navigator.modelContext\` / \`[toolname]\` page tools in 1 call |

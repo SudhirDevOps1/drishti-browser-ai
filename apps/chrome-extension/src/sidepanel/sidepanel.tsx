@@ -44,7 +44,11 @@ import { exportSessionScript, ExportFormat } from '../utils/script-exporter';
 import { exportReplayToWebM } from '../utils/replay-exporter';
 import { speakNaturalReply, stopSpeaking } from '../utils/voice-engine';
 import { detectTaskIntent } from '../background/autonomous-planner';
-import { MarkdownCodeView } from '../components/MarkdownCodeView';
+import {
+  MarkdownCodeView,
+  sanitizeMemoryLine,
+  stripMarkdownInline,
+} from '../components/MarkdownCodeView';
 import { GitHubMetaBadge } from '../components/GitHubMetaBadge';
 import '../styles.css';
 
@@ -1547,7 +1551,7 @@ export function SidePanelApp() {
                   : 'bg-cyan-950/50 border-cyan-500/40 text-cyan-300'
               }`}
             >
-              <span className="truncate">{dispatchBanner.text}</span>
+              <span className="truncate">{stripMarkdownInline(dispatchBanner.text)}</span>
               <div className="flex items-center gap-1.5 shrink-0">
                 {micPermissionNeeded && (
                   <button
@@ -1908,14 +1912,18 @@ export function SidePanelApp() {
                   </button>
                 </div>
               </div>
-              <div className="text-slate-100 leading-relaxed whitespace-pre-wrap max-h-48 overflow-y-auto pr-1">
-                {missionResult.summary}
+              <div className="max-h-56 overflow-y-auto pr-1">
+                <MarkdownCodeView content={missionResult.summary} />
               </div>
               {missionResult.memory.length > 0 && (
                 <div className="text-[10px] text-slate-400 border-t border-emerald-500/20 pt-1.5 space-y-0.5 max-h-24 overflow-y-auto">
-                  {missionResult.memory.slice(-4).map((m, i) => (
-                    <div key={i} className="truncate">• {m}</div>
-                  ))}
+                  {missionResult.memory
+                    .slice(-4)
+                    .map((m) => sanitizeMemoryLine(m))
+                    .filter(Boolean)
+                    .map((clean, i) => (
+                      <div key={i} className="truncate">• {clean}</div>
+                    ))}
                 </div>
               )}
               <div className="flex items-center gap-1.5 pt-1 border-t border-emerald-500/20">

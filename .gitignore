@@ -38,3 +38,9 @@ Thumbs.db
 .claude/
 .agents/
 .opencode/
+
+# Local Generated Media & Architecture Artifacts
+brag-output/
+brag-output-*/
+.archify/
+.hyperframes/

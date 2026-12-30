@@ -17,18 +17,22 @@
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-v2024--11--05-00E5FF?style=flat-square" alt="MCP Protocol" /></a>
   <a href="https://developer.chrome.com/docs/extensions/mv3/intro/"><img src="https://img.shields.io/badge/Chrome%20%26%20Brave-Manifest_V3-625BFF?style=flat-square" alt="Chrome MV3" /></a>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-Strict_v5.7-3178C6?style=flat-square" alt="TypeScript Strict" /></a>
-  <a href="https://vitest.dev/"><img src="https://img.shields.io/badge/Vitest-57%2F57_Passing-10B981?style=flat-square" alt="Vitest" /></a>
-  <a href="https://playwright.dev/"><img src="https://img.shields.io/badge/Playwright_E2E-4%2F4_Passing-10B981?style=flat-square" alt="Playwright E2E" /></a>
+  <a href="https://vitest.dev/"><img src="https://img.shields.io/badge/Vitest-77%2F77_Passing-10B981?style=flat-square" alt="Vitest" /></a>
+  <a href="https://playwright.dev/"><img src="https://img.shields.io/badge/Playwright_E2E-6%2F6_Passing-10B981?style=flat-square" alt="Playwright E2E" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-625BFF?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p align="center">
   <a href="https://sudhirdevops1.github.io/drishti-browser-ai/">Live Website</a> •
   <a href="#installation--setup">Installation</a> •
-  <a href="#mcp-tools-catalog-51-tools">51 MCP Tools</a> •
+  <a href="#mcp-tools-catalog-71-tools">71 MCP Tools</a> •
   <a href="#security--privacy-architecture">Security</a> •
   <a href="docs/windows-install.md">Windows Guide</a> •
   <a href="docs/troubleshooting.md">Troubleshooting</a>
+</p>
+
+<p align="center">
+  <img src="apps/web-showcase/public/brand/drishti-demo.gif" alt="Drishti Browser AI v0.1.4 — Live Control Deck, smart_extract & 0-Token Replay Demo" width="800" />
 </p>
 
 ---
@@ -98,7 +102,7 @@ graph TD
   end
 
   subgraph MCP_GATEWAY ["MCP Server (apps/mcp-server)"]
-    MS["51 MCP Tools (@modelcontextprotocol/sdk + Zod)"]
+    MS["71 MCP Tools (@modelcontextprotocol/sdk + Zod)"]
     SQL["node:sqlite Memory & Selector Cache"]
     CLI["scripts/drishti-exec.mjs (CLI + batch)"]
   end
@@ -132,9 +136,9 @@ graph TD
 
 ---
 
-## MCP Tools Catalog (51 Tools)
+## MCP Tools Catalog (71 Tools)
 
-Registered tool definitions live in `apps/mcp-server/src/tools/index.ts`; parameter schemas and examples are documented in [docs/mcp-tools-reference.md](docs/mcp-tools-reference.md).
+Registered tool definitions live in `apps/mcp-server/src/tools/index.ts`; parameter schemas and examples are documented in [docs/mcp-tools-reference.md](docs/mcp-tools-reference.md). (Use `DRISHTI_LAZY_TOOLS=1` to expose the **20 core tools** for minimal startup schema tokens.)
 
 | Category | Count | Registered Tools |
 |---|---|---|
@@ -142,10 +146,10 @@ Registered tool definitions live in `apps/mcp-server/src/tools/index.ts`; parame
 | **Navigation** | 6 | `browser_navigate`, `browser_back`, `browser_forward`, `browser_reload`, `browser_wait`, `browser_wait_for` |
 | **Tab Management** | 6 | `browser_list_tabs`, `browser_new_tab`, `browser_switch_tab`, `browser_close_tab`, `browser_group_tabs`, `browser_use_tab` |
 | **Interaction** | 10 | `browser_click`, `browser_double_click`, `browser_hover`, `browser_type`, `browser_fill`, `browser_press_key`, `browser_scroll`, `browser_select`, `browser_drag`, `browser_scroll_into_view` |
-| **Content Extraction** | 8 | `browser_get_text`, `browser_get_links`, `browser_find_element`, `browser_get_tables`, `browser_get_forms`, `browser_evaluate`, `browser_read`, `browser_grep` |
+| **Content Extraction** | 9 | `browser_get_text`, `browser_get_links`, `browser_find_element`, `browser_get_tables`, `browser_get_forms`, `browser_evaluate`, `browser_read`, `browser_grep`, `browser_smart_extract` |
 | **Composite Batching** | 2 | `browser_run`, `browser_tools` |
 | **Automation & Downloads** | 11 | `browser_execute_workflow`, `browser_verify_action`, `browser_task_status`, `browser_stop_task`, `browser_batch_compare`, `browser_get_missions`, `browser_update_mission`, `browser_download`, `browser_wait_download`, `browser_handle_save_dialog`, `browser_request_human_help` |
-| **Debugging & Audit** | 4 | `browser_console`, `browser_get_errors`, `browser_network_inspect`, `browser_audit` |
+| **Debugging & Audit** | 5 | `browser_console`, `browser_get_errors`, `browser_network_inspect`, `browser_vitals`, `browser_audit` |
 | **Workflow & Memory** | 8 | `workflow_start`, `workflow_stop`, `workflow_run`, `workflow_list`, `workflow_match`, `browser_memory`, `browser_confirm`, `browser_task` |
 
 ---

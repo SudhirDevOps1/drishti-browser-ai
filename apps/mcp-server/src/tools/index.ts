@@ -43,9 +43,11 @@ const CORE_TOOL_NAMES = new Set([
   'browser_evaluate',
   'browser_read',
   'browser_grep',
+  'browser_smart_extract',
   'browser_wait_download',
   'browser_task',
   'browser_audit',
+  'browser_vitals',
   'browser_request_human_help',
 ]);
 
