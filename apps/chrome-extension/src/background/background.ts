@@ -1179,7 +1179,10 @@ async function switchTab(payload: Record<string, unknown>): Promise<unknown> {
 
 async function reloadTab(payload: Record<string, unknown>): Promise<unknown> {
   const tabId = payload.tabId as number | undefined;
-  const target = tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
   if (!target) throw new Error('No tab to reload');
   await chrome.tabs.reload(target, { bypassCache: !!(payload.hardReload) });
   return { success: true };
@@ -1187,7 +1190,10 @@ async function reloadTab(payload: Record<string, unknown>): Promise<unknown> {
 
 async function goBack(payload: Record<string, unknown>): Promise<unknown> {
   const tabId = payload.tabId as number | undefined;
-  const target = tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
   if (!target) throw new Error('No active tab');
   assertTabWritable(target, payload);
   await chrome.tabs.goBack(target);
@@ -1196,7 +1202,10 @@ async function goBack(payload: Record<string, unknown>): Promise<unknown> {
 
 async function goForward(payload: Record<string, unknown>): Promise<unknown> {
   const tabId = payload.tabId as number | undefined;
-  const target = tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  const target =
+    tabId ||
+    (await resolveDefaultTabId()) ||
+    (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
   if (!target) throw new Error('No active tab');
   assertTabWritable(target, payload);
   await chrome.tabs.goForward(target);
@@ -1284,10 +1293,15 @@ async function takeScreenshot(payload: Record<string, unknown>): Promise<unknown
   const fullPage = payload.fullPage === true;
 
   let windowId = payload.windowId as number | undefined;
-  if (!windowId && payload.tabId) {
+  let targetTabMeta: chrome.tabs.Tab | null = null;
+  const resolvedShotTabId =
+    (payload.tabId as number | undefined) ||
+    (await resolveDefaultTabId()) ||
+    undefined;
+  if (resolvedShotTabId) {
     try {
-      const tab = await chrome.tabs.get(payload.tabId as number);
-      if (tab) windowId = tab.windowId;
+      targetTabMeta = await chrome.tabs.get(resolvedShotTabId);
+      if (!windowId && targetTabMeta) windowId = targetTabMeta.windowId;
     } catch {}
   }
 
@@ -1299,11 +1313,12 @@ async function takeScreenshot(payload: Record<string, unknown>): Promise<unknown
 
   await prevMutex;
   try {
-    if (fullPage) {
+    // If fullPage requested OR target/locked tab is not currently active, capture that exact tab directly via CDP
+    const targetIsBackground = Boolean(targetTabMeta && targetTabMeta.active === false);
+    if (fullPage || targetIsBackground) {
       try {
         const targetTabId =
-          (payload.tabId as number | undefined) ||
-          (await resolveDefaultTabId()) ||
+          resolvedShotTabId ||
           (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
         if (targetTabId) {
           let fullShotTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1311,7 +1326,7 @@ async function takeScreenshot(payload: Record<string, unknown>): Promise<unknown
             cdpSession.sendCommand<{ data?: string }>(targetTabId, 'Page.captureScreenshot', {
               format: format === 'jpeg' ? 'jpeg' : 'png',
               ...(format === 'jpeg' ? { quality } : {}),
-              captureBeyondViewport: true,
+              ...(fullPage ? { captureBeyondViewport: true } : {}),
             }),
             new Promise<null>((resolve) => {
               fullShotTimer = setTimeout(() => resolve(null), 6000);
@@ -1320,7 +1335,7 @@ async function takeScreenshot(payload: Record<string, unknown>): Promise<unknown
             if (fullShotTimer !== null) clearTimeout(fullShotTimer);
           })) as { data?: string } | null;
           if (cdpFullShot?.data) {
-            return { base64: cdpFullShot.data, format, size: cdpFullShot.data.length, fullPage: true };
+            return { base64: cdpFullShot.data, format, size: cdpFullShot.data.length, ...(fullPage ? { fullPage: true } : {}) };
           }
         }
       } catch {
@@ -3346,7 +3361,19 @@ async function executeNaturalTask(prompt: string, mode: string, tabId?: number):
   taskAborted = false;
   broadcastAction(`Autonomous Agent Plan: "${normalizedPrompt.slice(0, 50)}..."`, 'PLAN', 'pending');
 
-  let currentTabId = tabId || (await resolveDefaultTabId());
+  let currentTabId: number | undefined;
+  const { lockedTabId: storedLockedTabId } = await chrome.storage.local.get('lockedTabId');
+  if (typeof storedLockedTabId === 'number') {
+    try {
+      const lockedTab = await chrome.tabs.get(storedLockedTabId);
+      if (lockedTab?.id) currentTabId = lockedTab.id;
+    } catch {
+      await chrome.storage.local.remove('lockedTabId');
+    }
+  }
+  if (!currentTabId) {
+    currentTabId = tabId || (await resolveDefaultTabId());
+  }
   if (!currentTabId) throw new Error('No target tab available for natural task');
   const targetTabId = currentTabId;
 

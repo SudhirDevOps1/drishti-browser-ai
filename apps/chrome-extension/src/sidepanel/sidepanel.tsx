@@ -892,7 +892,7 @@ export function SidePanelApp() {
     chrome.runtime.sendMessage(
       {
         type: 'EXECUTE_NATURAL_TASK',
-        payload: { prompt: promptText, mode, tabId: activeTabId },
+        payload: { prompt: promptText, mode, tabId: lockedTabId || activeTabId },
       },
       (res) => {
         setIsRunning(false);
