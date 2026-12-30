@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.5](https://github.com/SudhirDevOps1/drishti-browser-ai/compare/drishti-browser-ai-v0.1.4...drishti-browser-ai-v0.1.5) (2026-12-30)
+
+
+### 🚀 Features & Capabilities
+
+* add smart_extract, vitals, 0-token replay auto-heal, iframes, markdown UI, and README GIF ([e3794c3](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/e3794c311d08a04f546c70433290f6566c6f52c6))
+
+
+### 🐛 Bug Fixes & Stability
+
+* prefer live .drishti-token over stale BRIDGE_AUTH_TOKEN in mcp-server ([d310f30](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/d310f30fa82b8a0f5eada7aa70c378f40b19ecef))
+* strictly enforce locked target tab across actions and screenshots ([2166b58](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/2166b5845049acdb0c7536a62e5e8fde3fc68d79))
+
+
+### 🔧 Maintenance & Dependencies
+
+* **deps:** bump hono from 4.13.21 to 4.13.28 ([#10](https://github.com/SudhirDevOps1/drishti-browser-ai/issues/10)) ([86e402f](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/86e402fadfba68da3ea50822d5e2cb864620a962))
+* expand ssot version sync to all surfaces and align to v0.1.4 ([3a554f2](https://github.com/SudhirDevOps1/drishti-browser-ai/commit/3a554f25cb8f34e1c031dbebb13f3e65821d5fad))
+
 ## [0.1.4](https://github.com/SudhirDevOps1/drishti-browser-ai/compare/drishti-browser-ai-v0.1.3...drishti-browser-ai-v0.1.4) (2026-12-19)
 
 
